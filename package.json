@@ -1,0 +1,10 @@
+{
+  "name": "ielts-platform",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Root-level fallback so Netlify builds correctly whether its Base directory is set to 'frontend' or left as the repo root.",
+  "scripts": {
+    "install": "cd frontend && npm install",
+    "build": "cd frontend && npm install && npm run build"
+  }
+}
