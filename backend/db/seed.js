@@ -1,6 +1,5 @@
 // Seeds Listening and Reading questions for IELTS Mock Test 1.
-// Note: correct_answer fields are placeholders for now -
-// once the real answers are known, edit this file and re-run it.
+// Listening answers are taken from the supplied Test 1 audioscript.
 const { pool, ensureSchema } = require('./database');
 
 async function seed() {
@@ -17,13 +16,68 @@ async function seed() {
   } else {
     const { rows } = await pool.query(
       'INSERT INTO tests (title, test_number, audio_path) VALUES ($1, $2, $3) RETURNING id',
-      ['IELTS Mock Test 1', 1, '/uploads/IELTS_Test1_Full_Listening.mp3']
+      ['Cambridge 17 Mock 1', 1, '/uploads/IELTS_Test1_Full_Listening.mp3']
     );
     testId = rows[0].id;
     console.log('Mock Test 1 created, id=' + testId);
   }
 
   const rows = [];
+
+  const listeningAnswers = {
+    1: 'litter',
+    2: 'dogs',
+    3: 'insects',
+    4: 'butterflies',
+    5: 'wall',
+    6: 'island',
+    7: 'boots',
+    8: 'beginners',
+    9: 'spoons',
+    10: JSON.stringify(['35', 'thirty five', 'thirty-five']),
+    11: 'A',
+    12: 'C',
+    13: 'B',
+    14: 'B',
+    15: JSON.stringify(['D', 'E']),
+    16: JSON.stringify(['D', 'E']),
+    17: JSON.stringify(['B', 'C']),
+    18: JSON.stringify(['B', 'C']),
+    19: JSON.stringify(['D', 'E']),
+    20: JSON.stringify(['D', 'E']),
+    21: 'A',
+    22: 'B',
+    23: 'B',
+    24: 'A',
+    25: 'B',
+    26: 'C',
+    27: 'A',
+    28: 'F',
+    29: 'E',
+    30: 'C',
+    31: 'puzzle',
+    32: 'logic',
+    33: 'confusion',
+    34: 'meditation',
+    35: 'stone',
+    36: 'coins',
+    37: 'tree',
+    38: 'breathing',
+    39: 'paper',
+    40: 'anxiety',
+  };
+
+  const readingAnswers = {
+    1: 'population', 2: 'suburbs', 3: 'businessmen', 4: 'funding', 5: 'press', 6: 'soil',
+    7: 'FALSE', 8: 'NOT GIVEN', 9: 'TRUE', 10: 'TRUE', 11: 'FALSE', 12: 'FALSE', 13: 'NOT GIVEN',
+    14: 'A', 15: 'F', 16: 'E', 17: 'D', 18: 'fortress', 19: 'bullfights', 20: 'opera',
+    21: 'salt', 22: 'shops',
+    23: JSON.stringify(['C', 'D']), 24: JSON.stringify(['C', 'D']),
+    25: JSON.stringify(['B', 'E']), 26: JSON.stringify(['B', 'E']),
+    27: 'H', 28: 'J', 29: 'F', 30: 'B', 31: 'D',
+    32: 'NOT GIVEN', 33: 'NO', 34: 'NO', 35: 'YES',
+    36: 'B', 37: 'C', 38: 'A', 39: 'B', 40: 'D',
+  };
 
   // =======================================================================
   // LISTENING (Q1-40)
@@ -190,6 +244,14 @@ async function seed() {
   rows.push({ section: 'reading', part: 3, num: 39, type: 'mcq_single', text: 'What does the reviewer say about Charles Spencer in the fifth paragraph?', options: { A: 'His decision to write the book comes as a surprise.', B: 'He takes an unbiased approach to the subject matter.', C: 'His descriptions of events would be better if they included more detail.', D: 'He chooses language that is suitable for a twenty-first-century audience.' }, answer: 'TBD' });
   rows.push({ section: 'reading', part: 3, num: 40, type: 'mcq_single', text: "When the reviewer says the book 'doesn't quite hit the mark', she is making the point that", options: { A: 'it overlooks the impact of events on ordinary people.', B: 'it lacks an analysis of prevalent views on monarchy.', C: "it omits any references to the deceit practised by Charles II during his time in hiding.", D: "it fails to address whether Charles II's experiences had a lasting influence on him." }, answer: 'TBD' });
 
+  for (const row of rows) {
+    if (row.section === 'listening') {
+      row.answer = listeningAnswers[row.num];
+    } else if (row.section === 'reading') {
+      row.answer = readingAnswers[row.num];
+    }
+  }
+
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -221,7 +283,7 @@ async function seed() {
   const listeningCount = rows.filter((r) => r.section === 'listening').length;
   const readingCount = rows.filter((r) => r.section === 'reading').length;
   console.log(`${rows.length} questions written (Listening: ${listeningCount}, Reading: ${readingCount}).`);
-  console.log("NOTE: correct_answer fields are set to 'TBD' - once you know the real answers, edit backend/db/seed.js and re-run it.");
+  console.log('Mock Test 1 Listening and Reading answer keys are ready: 80/80.');
 }
 
 seed()

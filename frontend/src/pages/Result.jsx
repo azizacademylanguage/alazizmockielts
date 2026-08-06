@@ -1,17 +1,106 @@
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useNavigate, useLocation, useParams } from 'react-router-dom';
+import api from '../api/client';
 import '../styles/result.css';
+import { exitExamFullscreen } from '../components/ExamLockdown';
 
 export default function Result() {
+  useEffect(() => {
+    sessionStorage.removeItem('exam_lock_active');
+    exitExamFullscreen();
+  }, []);
   const navigate = useNavigate();
   const location = useLocation();
-  const data = location.state;
+  const { attemptId } = useParams();
+  const storedCode = sessionStorage.getItem(`attempt_resume_code_${attemptId}`) || '';
+  const [data, setData] = useState(location.state || null);
+  const [code, setCode] = useState(storedCode);
+  const [loading, setLoading] = useState(Boolean(storedCode));
+  const [statusError, setStatusError] = useState('');
+  const [downloading, setDownloading] = useState(false);
+
+  async function loadResult(activeCode = code) {
+    const cleanCode = String(activeCode || '').replace(/\D/g, '').slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setStatusError('Enter your complete 6-digit recovery code.');
+      return;
+    }
+    setLoading(true);
+    setStatusError('');
+    try {
+      const response = await api.get(`/attempts/${attemptId}/result`, { params: { code: cleanCode } });
+      sessionStorage.setItem(`attempt_resume_code_${attemptId}`, cleanCode);
+      setCode(cleanCode);
+      setData((current) => ({ ...(current || {}), ...response.data }));
+    } catch (error) {
+      setStatusError(error.response?.data?.error || 'Could not load your certificate status.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    const activeCode = sessionStorage.getItem(`attempt_resume_code_${attemptId}`) || '';
+    if (activeCode.length !== 6) return undefined;
+    let cancelled = false;
+    setLoading(true);
+    api.get(`/attempts/${attemptId}/result`, { params: { code: activeCode } })
+      .then((response) => {
+        if (!cancelled) {
+          setCode(activeCode);
+          setData((current) => ({ ...(current || {}), ...response.data }));
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) setStatusError(error.response?.data?.error || 'Could not load your certificate status.');
+      })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [attemptId]);
+
+  async function downloadCertificate() {
+    setDownloading(true);
+    setStatusError('');
+    try {
+      const response = await api.get(`/attempts/${attemptId}/certificate/student`, {
+        params: { code },
+        responseType: 'blob',
+      });
+      const url = window.URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `AL-AZIZ-IELTS-Certificate-${data?.candidate_id || attemptId}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      setStatusError('Certificate could not be downloaded. Ask the administrator to release it, then press Refresh status.');
+    } finally {
+      setDownloading(false);
+    }
+  }
 
   if (!data) {
     return (
       <div className="result-screen">
-        <div className="brand-title">No result found</div>
-        <div className="brand-sub">Please start the mock test again.</div>
-        <button className="start-btn" onClick={() => navigate('/')}>Back to home</button>
+        <div className="brand-title">Open your result</div>
+        <div className="brand-sub">Enter the 6-digit recovery code given when your mock test started.</div>
+        <div className="result-code-form">
+          <input
+            value={code}
+            onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+            placeholder="000000"
+            inputMode="numeric"
+            maxLength={6}
+            onKeyDown={(event) => { if (event.key === 'Enter') loadResult(); }}
+          />
+          <button className="certificate-btn" onClick={() => loadResult()} disabled={loading || code.length !== 6}>
+            {loading ? 'Loading...' : 'Open result'}
+          </button>
+        </div>
+        {statusError && <div className="error-text">{statusError}</div>}
+        <button className="secondary-btn" onClick={() => navigate('/')}>Back to home</button>
       </div>
     );
   }
@@ -26,21 +115,32 @@ export default function Result() {
         </svg>
       </div>
       <div className="brand-title">Mock test completed</div>
+      {data.full_name && <div className="brand-sub">{data.full_name}</div>}
 
       <div className="result-score">
         <div className="score-item">
-          <div className="score-value">{data.listening_score != null ? `${data.listening_score}/40` : '—'}</div>
+          <div className="score-value">{data.listening_score != null ? `${data.listening_score}/40` : '-'}</div>
           <div className="score-label">Listening</div>
         </div>
         <div className="score-divider" />
         <div className="score-item">
-          <div className="score-value">{data.reading_score != null ? `${data.reading_score}/40` : '—'}</div>
+          <div className="score-value">{data.reading_score != null ? `${data.reading_score}/40` : '-'}</div>
           <div className="score-label">Reading</div>
         </div>
         <div className="score-divider" />
         <div className="score-item">
-          <div className="score-value">{data.writing_band != null ? Number(data.writing_band).toFixed(1) : '—'}</div>
+          <div className="score-value">{data.writing_band != null ? Number(data.writing_band).toFixed(1) : '-'}</div>
           <div className="score-label">Writing</div>
+        </div>
+        <div className="score-divider" />
+        <div className="score-item">
+          <div className="score-value">{data.speaking_band != null ? Number(data.speaking_band).toFixed(1) : '-'}</div>
+          <div className="score-label">Speaking</div>
+        </div>
+        <div className="score-divider" />
+        <div className="score-item">
+          <div className="score-value accent">{data.overall_band != null ? Number(data.overall_band).toFixed(1) : '-'}</div>
+          <div className="score-label">Overall</div>
         </div>
       </div>
 
@@ -53,34 +153,37 @@ export default function Result() {
       {feedback && (
         <div className="feedback-box">
           <div className="feedback-title">Writing feedback</div>
-          {data.writing_task1_band != null && (
-            <div className="feedback-row">
-              <span className="feedback-label">Task 1 ({Number(data.writing_task1_band).toFixed(1)}):</span> {feedback.task1_feedback}
-            </div>
-          )}
-          {data.writing_task2_band != null && (
-            <div className="feedback-row">
-              <span className="feedback-label">Task 2 ({Number(data.writing_task2_band).toFixed(1)}):</span> {feedback.task2_feedback}
-            </div>
-          )}
-          {feedback.strengths && (
-            <div className="feedback-row"><span className="feedback-label">Strengths:</span> {feedback.strengths}</div>
-          )}
-          {feedback.improvements && (
-            <div className="feedback-row"><span className="feedback-label">To improve:</span> {feedback.improvements}</div>
-          )}
+          {data.writing_task1_band != null && <div className="feedback-row"><span className="feedback-label">Task 1 ({Number(data.writing_task1_band).toFixed(1)}):</span> {feedback.task1_feedback}</div>}
+          {data.writing_task2_band != null && <div className="feedback-row"><span className="feedback-label">Task 2 ({Number(data.writing_task2_band).toFixed(1)}):</span> {feedback.task2_feedback}</div>}
+          {feedback.strengths && <div className="feedback-row"><span className="feedback-label">Strengths:</span> {feedback.strengths}</div>}
+          {feedback.improvements && <div className="feedback-row"><span className="feedback-label">To improve:</span> {feedback.improvements}</div>}
         </div>
       )}
 
-      <div className="pending-box">
-        <div className="pending-title">Your Speaking score and certificate are pending</div>
-        <div className="pending-text">
-          An administrator will assess your Speaking performance and prepare your official Test Report
-          certificate. Please contact your test centre to receive it - it is not available for
-          download here.
+      {data.certificate_ready ? (
+        <div className="certificate-ready-box">
+          <div className="certificate-ready-icon">PDF</div>
+          <div>
+            <div className="pending-title">Your certificate is ready</div>
+            <div className="pending-text">Candidate ID: <b>{data.candidate_id}</b>. Download your QR-verified Test Report Form below.</div>
+          </div>
+          <button className="certificate-btn" onClick={downloadCertificate} disabled={downloading}>
+            {downloading ? 'Preparing...' : 'Download certificate'}
+          </button>
         </div>
-      </div>
+      ) : (
+        <div className="pending-box">
+          <div className="pending-title">Your Speaking score or certificate is pending</div>
+          <div className="pending-text">
+            The administrator must enter the Speaking band, Candidate ID and Sex, then release the certificate. Your recovery code is <b>{code}</b>.
+          </div>
+          <button className="refresh-certificate-btn" onClick={() => loadResult()} disabled={loading}>
+            {loading ? 'Checking...' : 'Refresh status'}
+          </button>
+        </div>
+      )}
 
+      {statusError && <div className="error-text" style={{ marginBottom: 12 }}>{statusError}</div>}
       <button className="secondary-btn" onClick={() => navigate('/')}>Back to home</button>
     </div>
   );

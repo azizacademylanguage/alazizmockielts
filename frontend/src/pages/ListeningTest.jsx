@@ -1,15 +1,19 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api, { mediaUrl } from '../api/client';
+import { attemptRoute, loadAttemptProgress, saveAttemptProgress } from '../api/attemptProgress';
 import Part1 from '../components/Part1';
 import Part2 from '../components/Part2';
 import Part3 from '../components/Part3';
 import Part4 from '../components/Part4';
 import { Mock2Part1, Mock2Part2, Mock2Part3, Mock2Part4 } from '../components/mock2/Mock2Listening';
+import { Mock3Part1, Mock3Part2, Mock3Part3, Mock3Part4 } from '../components/mock3/Mock3Listening';
+import { Mock4Part1, Mock4Part2, Mock4Part3, Mock4Part4 } from '../components/mock4/Mock4Listening';
 import TransitionScreen from '../components/TransitionScreen';
+import TextAnnotator from '../components/TextAnnotator';
 import '../styles/test.css';
 
-const LISTENING_SECONDS = 60 * 60;
+const LISTENING_SECONDS = 35 * 60;
 
 export default function ListeningTest() {
   const { testId, attemptId } = useParams();
@@ -20,13 +24,39 @@ export default function ListeningTest() {
   const [answers, setAnswers] = useState({});
   const [timeLeft, setTimeLeft] = useState(LISTENING_SECONDS);
   const [audioStatus, setAudioStatus] = useState('Loading audio...');
+  const [audioPath, setAudioPath] = useState('');
+  const [savedAudioPosition, setSavedAudioPosition] = useState(0);
+  const [audioNeedsStart, setAudioNeedsStart] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [testNumber, setTestNumber] = useState(null);
 
   const audioRef = useRef(null);
+  const testTopRef = useRef(null);
   const timerRef = useRef(null);
   const finishedRef = useRef(false);
+  const answersRef = useRef({});
+  const currentPartRef = useRef(1);
+  const timeLeftRef = useRef(LISTENING_SECONDS);
+
+  useEffect(() => { answersRef.current = answers; }, [answers]);
+  useEffect(() => { currentPartRef.current = currentPart; }, [currentPart]);
+  useEffect(() => { timeLeftRef.current = timeLeft; }, [timeLeft]);
+
+  // Part o'zgargach yangi kontent avval chiziladi, keyin sahifa aniq tepaga chiqadi.
+  // Bu pastdagi Part tugmalarida eski bo'limning scroll holati saqlanib qolishini oldini oladi.
+  useEffect(() => {
+    if (stage !== 'testing') return undefined;
+
+    const frame = window.requestAnimationFrame(() => {
+      testTopRef.current?.scrollIntoView({
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    });
+
+    return () => window.cancelAnimationFrame(frame);
+  }, [currentPart, stage]);
 
   const finishListening = useCallback(() => {
     if (finishedRef.current) return;
@@ -36,41 +66,31 @@ export default function ListeningTest() {
     setStage('transition');
   }, []);
 
-  // Test ma'lumotlarini olib, audioni avtomatik ishga tushirish
+  // Test, oldingi javoblar, qolgan vaqt va audio joyini birga tiklash.
   useEffect(() => {
     let cancelled = false;
 
-    api.get(`/tests/${testId}/questions?section=listening`).then((res) => {
+    Promise.all([
+      api.get(`/tests/${testId}/questions?section=listening`),
+      loadAttemptProgress(attemptId),
+    ]).then(([testResponse, savedAttempt]) => {
       if (cancelled) return;
-      const audioPath = res.data.test.audio_path;
-      setTestNumber(Number(res.data.test.test_number));
+      if (savedAttempt.status === 'completed' || savedAttempt.progress.current_section !== 'listening') {
+        navigate(attemptRoute({ ...savedAttempt, attempt_id: Number(attemptId) }), { replace: true });
+        return;
+      }
+
+      const loadedAudioPath = testResponse.data.test.audio_path;
+      const saved = savedAttempt.progress;
+      setTestNumber(Number(testResponse.data.test.test_number));
+      setAnswers(saved.listening_answers || {});
+      setCurrentPart(Number(saved.current_part) || 1);
+      setTimeLeft(Number.isFinite(saved.listening_time_left)
+        ? Math.min(saved.listening_time_left, LISTENING_SECONDS)
+        : LISTENING_SECONDS);
+      setAudioPath(loadedAudioPath || '');
+      setSavedAudioPosition(Math.max(0, Number(saved.audio_position) || 0));
       setStage('testing');
-
-      setTimeout(() => {
-        const audioEl = audioRef.current;
-        if (audioEl && audioPath) {
-          audioEl.src = mediaUrl(audioPath);
-          audioEl.play()
-            .then(() => setAudioStatus('Audio is playing... Listen carefully.'))
-            .catch(() => {
-              setAudioStatus("Audio did not start automatically. Please allow audio playback in your browser.");
-            });
-          audioEl.addEventListener('ended', () => {
-            setAudioStatus("Audio has finished. Review your answers.");
-          });
-        }
-
-        timerRef.current = setInterval(() => {
-          setTimeLeft((prev) => {
-            if (prev <= 1) {
-              clearInterval(timerRef.current);
-              finishListening();
-              return 0;
-            }
-            return prev - 1;
-          });
-        }, 1000);
-      }, 50);
     }).catch(() => {
       if (!cancelled) setLoadError('Could not load the test. Please check that the backend is running.');
     });
@@ -79,7 +99,116 @@ export default function ListeningTest() {
       cancelled = true;
       clearInterval(timerRef.current);
     };
-  }, [testId, finishListening]);
+  }, [attemptId, navigate, testId]);
+
+  // Audio element sahifaga chizilgandan keyingina manba ulanadi. Bu sekin
+  // kompyuterlarda audio ref hali tayyor bo'lmay qoladigan holatni bartaraf etadi.
+  useEffect(() => {
+    if (stage !== 'testing' || !audioPath || !audioRef.current) return undefined;
+
+    const audioEl = audioRef.current;
+    let disposed = false;
+    audioEl.src = mediaUrl(audioPath);
+    audioEl.preload = 'auto';
+
+    const markPlaying = () => {
+      if (disposed) return;
+      setAudioNeedsStart(false);
+      setAudioStatus(savedAudioPosition > 0
+        ? 'Listening restored — audio continues from the saved position.'
+        : 'Audio is playing... Listen carefully.');
+    };
+
+    const tryToPlay = async () => {
+      if (disposed) return;
+      try {
+        await audioEl.play();
+        markPlaying();
+      } catch {
+        if (disposed) return;
+        setAudioNeedsStart(true);
+        setAudioStatus('Your browser blocked automatic audio. Press Start audio once.');
+      }
+    };
+
+    const handleMetadata = () => {
+      const maximum = Number.isFinite(audioEl.duration)
+        ? Math.max(0, audioEl.duration - 0.25)
+        : savedAudioPosition;
+      audioEl.currentTime = Math.min(savedAudioPosition, maximum);
+      tryToPlay();
+    };
+    const handleEnded = () => {
+      setAudioNeedsStart(false);
+      setAudioStatus('Audio has finished. Review your answers.');
+    };
+    const handleError = () => {
+      setAudioNeedsStart(true);
+      setAudioStatus('Audio could not be loaded. Check that the backend audio link opens.');
+    };
+
+    audioEl.addEventListener('loadedmetadata', handleMetadata, { once: true });
+    audioEl.addEventListener('playing', markPlaying);
+    audioEl.addEventListener('ended', handleEnded);
+    audioEl.addEventListener('error', handleError);
+    audioEl.load();
+
+    return () => {
+      disposed = true;
+      audioEl.removeEventListener('loadedmetadata', handleMetadata);
+      audioEl.removeEventListener('playing', markPlaying);
+      audioEl.removeEventListener('ended', handleEnded);
+      audioEl.removeEventListener('error', handleError);
+    };
+  }, [audioPath, savedAudioPosition, stage]);
+
+  useEffect(() => {
+    if (stage !== 'testing') return undefined;
+    timerRef.current = window.setInterval(() => {
+      setTimeLeft((previous) => {
+        if (previous <= 1) {
+          window.clearInterval(timerRef.current);
+          finishListening();
+          return 0;
+        }
+        return previous - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timerRef.current);
+  }, [finishListening, stage]);
+
+  useEffect(() => {
+    if (stage !== 'testing') return undefined;
+    const persist = () => saveAttemptProgress(attemptId, {
+      current_section: 'listening',
+      current_part: currentPartRef.current,
+      listening_answers: answersRef.current,
+      listening_time_left: timeLeftRef.current,
+      audio_position: audioRef.current?.currentTime || 0,
+    }).catch(() => {});
+    const interval = window.setInterval(persist, 1500);
+    const saveWhenHidden = () => { if (document.visibilityState === 'hidden') persist(); };
+    document.addEventListener('visibilitychange', saveWhenHidden);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', saveWhenHidden);
+      persist();
+    };
+  }, [attemptId, stage]);
+
+  useEffect(() => {
+    if (stage !== 'testing') return undefined;
+    const timeout = window.setTimeout(() => {
+      saveAttemptProgress(attemptId, {
+        current_section: 'listening',
+        current_part: currentPart,
+        listening_answers: answers,
+        listening_time_left: timeLeftRef.current,
+        audio_position: audioRef.current?.currentTime || 0,
+      }).catch(() => {});
+    }, 300);
+    return () => window.clearTimeout(timeout);
+  }, [answers, attemptId, currentPart, stage]);
 
   function formatTime(sec) {
     const m = Math.floor(sec / 60);
@@ -110,6 +239,20 @@ export default function ListeningTest() {
     setAnswers((prev) => ({ ...prev, [number]: value }));
   }
 
+  async function handleManualAudioStart() {
+    const audioEl = audioRef.current;
+    if (!audioEl) return;
+    try {
+      await audioEl.play();
+      setAudioNeedsStart(false);
+      setAudioStatus(savedAudioPosition > 0
+        ? 'Listening restored — audio continues from the saved position.'
+        : 'Audio is playing... Listen carefully.');
+    } catch {
+      setAudioStatus('Audio still cannot start. Open the backend audio link and allow sound in the browser.');
+    }
+  }
+
   async function handleTransitionComplete() {
     setSubmitting(true);
     try {
@@ -134,14 +277,12 @@ export default function ListeningTest() {
 
   function goNextPart() {
     if (currentPart < 4) {
-      setCurrentPart(currentPart + 1);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      setCurrentPart((part) => part + 1);
     }
   }
 
   function goToPart(n) {
     setCurrentPart(n);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   if (stage === 'loading') {
@@ -165,14 +306,14 @@ export default function ListeningTest() {
   }
 
   return (
-    <div className="test-screen">
-      <audio ref={audioRef} style={{ display: 'none' }} />
+    <div className="test-screen" ref={testTopRef}>
+      <audio ref={audioRef} preload="auto" playsInline style={{ display: 'none' }} />
 
       <div className="top-bar">
         <div className="top-bar-left">
           <div className="logo-dot" />
           <div>
-            <div className="top-bar-title">LISTENING · Mock {testNumber || testId}</div>
+            <div className="top-bar-title">LISTENING · Cambridge 17 Mock {testNumber || testId}</div>
             <div className="top-bar-sub">Part {currentPart} / 4</div>
           </div>
         </div>
@@ -184,15 +325,39 @@ export default function ListeningTest() {
         </div>
       </div>
 
-      <div className="test-body">
+      <TextAnnotator
+        key={`listening-annotations-${currentPart}`}
+        className="test-body"
+        storageKey={`ielts_annotations_${attemptId}_listening_${currentPart}`}
+      >
         <div className="audio-status">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
           </svg>
           <div className="audio-status-text"><b>{audioStatus}</b></div>
+          {audioNeedsStart && (
+            <button type="button" className="audio-start-btn" onClick={handleManualAudioStart}>
+              Start audio
+            </button>
+          )}
         </div>
 
-        {testNumber === 2 ? (
+        <div className="listening-part-stage" key={`part-${currentPart}`}>
+        {testNumber === 4 ? (
+          <>
+            {currentPart === 1 && <Mock4Part1 answers={answers} onChange={handleNoteChange} />}
+            {currentPart === 2 && <Mock4Part2 answers={answers} onChangeSingle={handleSingleChange} onChangeMatch={handleMatchChange} />}
+            {currentPart === 3 && <Mock4Part3 answers={answers} onChangeMulti={handleMultiChange} onChangeMatch={handleMatchChange} />}
+            {currentPart === 4 && <Mock4Part4 answers={answers} onChange={handleNoteChange} />}
+          </>
+        ) : testNumber === 3 ? (
+          <>
+            {currentPart === 1 && <Mock3Part1 answers={answers} onChange={handleNoteChange} />}
+            {currentPart === 2 && <Mock3Part2 answers={answers} onChangeSingle={handleSingleChange} onChangeMulti={handleMultiChange} onChangeMatch={handleMatchChange} />}
+            {currentPart === 3 && <Mock3Part3 answers={answers} onChangeSingle={handleSingleChange} onChangeMatch={handleMatchChange} />}
+            {currentPart === 4 && <Mock3Part4 answers={answers} onChange={handleNoteChange} />}
+          </>
+        ) : testNumber === 2 ? (
           <>
             {currentPart === 1 && <Mock2Part1 answers={answers} onChange={handleNoteChange} />}
             {currentPart === 2 && <Mock2Part2 answers={answers} onChangeSingle={handleSingleChange} onChangeMatch={handleMatchChange} />}
@@ -207,7 +372,8 @@ export default function ListeningTest() {
             {currentPart === 4 && <Part4 answers={answers} onChange={handleNoteChange} />}
           </>
         )}
-      </div>
+        </div>
+      </TextAnnotator>
 
       <div className="bottom-nav">
         {[1, 2, 3, 4].map((n) => (

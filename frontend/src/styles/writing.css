@@ -118,3 +118,87 @@
   .task-textarea{ min-height: 260px; }
 }
 .mock2-writing-image img{ max-height:none; width:min(100%,520px); margin:0 auto; display:block; }
+
+.mock3-writing-prompt{
+  background: var(--bg-panel);
+  border-color: var(--text-dim);
+  border-radius: 2px;
+  color: var(--text);
+}
+.mock3-writing-topic{ margin-top: 20px; }
+.mock3-writing-reason{ margin: 6px 0 20px; }
+.mock3-writing-chart{
+  margin-top: 18px;
+  padding: 10px;
+  border: 0;
+  background: #fff;
+}
+.mock3-writing-chart img{
+  width: min(100%, 620px);
+  display: block;
+  margin: 0 auto;
+  border-radius: 0;
+}
+
+.mock4-writing-prompt{
+  background: var(--bg-panel);
+  border-color: var(--text-dim);
+  border-radius: 2px;
+  color: var(--text);
+}
+.mock4-writing-topic{ margin-top:20px; }
+.mock4-writing-reason{ margin:6px 0 20px; }
+.mock4-writing-chart{
+  margin-top:18px;
+  padding:10px;
+  border:0;
+  background:#fff;
+}
+.mock4-writing-chart img{
+  width:min(100%,680px);
+  display:block;
+  margin:0 auto;
+  border-radius:0;
+}
+
+/* Barcha Writing testlari uchun bir xil oq va yumshoq dizayn */
+.writing-screen,
+.writing-body,
+.prompt-panel,
+.answer-panel{ background:#fff; }
+.writing-screen{ width:100%; overflow-x:hidden; }
+.prompt-panel,
+.answer-panel{ min-width:0; }
+.task-prompt-box,
+.mock3-writing-prompt,
+.mock4-writing-prompt{
+  padding:14px 0 14px 16px;
+  border:0;
+  border-left:3px solid var(--accent);
+  border-radius:0;
+  background:#fff;
+  color:var(--text);
+  box-shadow:none;
+}
+.task-image-wrap,
+.mock3-writing-chart,
+.mock4-writing-chart{
+  padding:10px 0;
+  border:0;
+  border-radius:0;
+  background:#fff;
+}
+.task-textarea{
+  border:1px solid #C7CFDC;
+  border-radius:14px;
+  background:#fff;
+  box-shadow:0 1px 3px rgba(16,24,40,.06);
+}
+.task-textarea:hover{ border-color:#98A7BF; }
+.task-textarea:focus{
+  border-color:var(--accent);
+  background:#fff;
+  box-shadow:0 0 0 3px var(--accent-dim);
+}
+.word-count.enough,
+.word-count.low{ color:var(--accent); }

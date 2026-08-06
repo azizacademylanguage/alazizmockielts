@@ -10,7 +10,9 @@ import AdminDashboard from './pages/AdminDashboard';
 import AttemptDetail from './pages/AttemptDetail';
 import AdminStats from './pages/AdminStats';
 import AdminTests from './pages/AdminTests';
+import VerifyCertificate from './pages/VerifyCertificate';
 import PageTransition from './components/PageTransition';
+import ExamLockdown from './components/ExamLockdown';
 
 function AnimatedRoutes() {
   const location = useLocation();
@@ -22,6 +24,7 @@ function AnimatedRoutes() {
       <Route path="/test/:testId/attempt/:attemptId/reading" element={<PageTransition key={location.pathname}><ReadingTest /></PageTransition>} />
       <Route path="/test/:testId/attempt/:attemptId/writing" element={<PageTransition key={location.pathname}><WritingTest /></PageTransition>} />
       <Route path="/result/:attemptId" element={<PageTransition key={location.pathname}><Result /></PageTransition>} />
+      <Route path="/verify/:token" element={<VerifyCertificate />} />
       <Route path="/admin/login" element={<PageTransition key={location.pathname}><AdminLogin /></PageTransition>} />
       <Route path="/admin/dashboard" element={<PageTransition key={location.pathname}><AdminDashboard /></PageTransition>} />
       <Route path="/admin/attempt/:attemptId" element={<PageTransition key={location.pathname}><AttemptDetail /></PageTransition>} />
@@ -34,6 +37,7 @@ function AnimatedRoutes() {
 function App() {
   return (
     <BrowserRouter>
+      <ExamLockdown />
       <AnimatedRoutes />
     </BrowserRouter>
   );

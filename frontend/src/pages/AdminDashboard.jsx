@@ -14,6 +14,7 @@ export default function AdminDashboard() {
   const [gradingId, setGradingId] = useState(null);
   const [speakingDrafts, setSpeakingDrafts] = useState({});
   const [savingSpeakingId, setSavingSpeakingId] = useState(null);
+  const [copiedCode, setCopiedCode] = useState(null);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -92,6 +93,17 @@ export default function AdminDashboard() {
     }
   }
 
+  async function copyResumeCode(code) {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(code);
+      window.setTimeout(() => setCopiedCode((current) => current === code ? null : current), 1600);
+    } catch {
+      window.prompt('Copy this recovery code:', code);
+    }
+  }
+
   const completedCount = attempts.filter((a) => a.status === 'completed').length;
   const avgBand = completedCount > 0
     ? (attempts.filter((a) => a.status === 'completed' && a.overall_band != null)
@@ -130,6 +142,7 @@ export default function AdminDashboard() {
                 <th>Name</th>
                 <th>DOB</th>
                 <th>Test</th>
+                <th>Recovery code</th>
                 <th>Listening</th>
                 <th>Reading</th>
                 <th>Writing</th>
@@ -145,7 +158,13 @@ export default function AdminDashboard() {
                 <tr key={a.attempt_id}>
                   <td className="cell-name">{a.full_name}</td>
                   <td>{a.birth_date ? new Date(a.birth_date).toLocaleDateString('en-GB') : (a.birth_year || '—')}</td>
-                  <td>Mock {a.test_number}</td>
+                  <td>Cambridge 17 Mock {a.test_number}</td>
+                  <td>
+                    <button className={`resume-code-pill ${copiedCode === a.resume_code ? 'copied' : ''}`} onClick={() => copyResumeCode(a.resume_code)} title="Copy recovery code">
+                      <span>{a.resume_code ? `${a.resume_code.slice(0, 3)} ${a.resume_code.slice(3)}` : '—'}</span>
+                      <small>{copiedCode === a.resume_code ? 'Copied' : 'Copy'}</small>
+                    </button>
+                  </td>
                   <td>
                     {a.listening_score != null ? (
                       <span className="score-stack">
@@ -223,8 +242,10 @@ export default function AdminDashboard() {
                         <button
                           className="retry-btn"
                           onClick={() => handleDownloadCertificate(a.attempt_id)}
-                          disabled={a.speaking_band == null}
-                          title={a.speaking_band == null ? 'Enter a Speaking band first' : ''}
+                          disabled={a.speaking_band == null || !a.candidate_id || !a.sex}
+                          title={a.speaking_band == null
+                            ? 'Enter a Speaking band first'
+                            : (!a.candidate_id || !a.sex ? 'Open View and save Candidate ID and Sex first' : '')}
                         >
                           Cert.
                         </button>

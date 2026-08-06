@@ -2,15 +2,15 @@
 
 :root{
   /* Yorug' (light) rejim — imtihon qog'ozi hissi beruvchi palitra */
-  --bg: #FAFAF8;
+  --bg: #FFFFFF;
   --bg-panel: #FFFFFF;
-  --bg-panel-2: #F3F2EE;
-  --line: #E3E1D9;
-  --text: #1C2321;
-  --text-dim: #6B7280;
-  --accent: #2557E0;
-  --accent-dim: #DCE6FB;
-  --accent-soft: #EEF3FD;
+  --bg-panel-2: #FFFFFF;
+  --line: #D9DEE8;
+  --text: #172033;
+  --text-dim: #667085;
+  --accent: #234EA5;
+  --accent-dim: #DCE5F7;
+  --accent-soft: #F5F8FD;
   --danger: #B3261E;
   --danger-soft: #FBEAE9;
   --good: #1D7A4C;
@@ -27,6 +27,8 @@
 
 html, body, #root{
   height: 100%;
+  width: 100%;
+  overflow-x: hidden;
 }
 
 body{
@@ -46,6 +48,9 @@ a{ color: inherit; text-decoration: none; }
 
 /* ============ PAGE TRANSITIONS ============ */
 .page-transition{
+  width: 100%;
+  min-height: 100%;
+  overflow-x: hidden;
   animation: pageFadeIn .38s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 @keyframes pageFadeIn{

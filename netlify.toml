@@ -2,6 +2,9 @@
   command = "cd frontend && npm install && npm run build"
   publish = "frontend/dist"
 
+[build.environment]
+  NODE_VERSION = "20.19.0"
+
 # React Router uses client-side routing - without this, refreshing or
 # directly visiting a URL like /admin/login would 404 on Netlify.
 [[redirects]]

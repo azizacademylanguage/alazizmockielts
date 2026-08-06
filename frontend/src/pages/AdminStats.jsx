@@ -147,7 +147,7 @@ export default function AdminStats() {
                   <tr key={s.attempt_id}>
                     <td className="cell-name">{s.full_name}</td>
                     <td>{s.birth_date ? new Date(s.birth_date).toLocaleDateString('en-GB') : (s.birth_year || '—')}</td>
-                    <td>Mock {s.test_number}</td>
+                    <td>Cambridge 17 Mock {s.test_number}</td>
                     <td>
                       {s.finished_at
                         ? `${new Date(s.finished_at).toLocaleDateString('en-GB')} ${new Date(s.finished_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`

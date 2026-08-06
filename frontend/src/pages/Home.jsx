@@ -1,6 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api/client';
+import { attemptRoute } from '../api/attemptProgress';
+import ResumeCodeModal from '../components/ResumeCodeModal';
+import { exitExamFullscreen, requestExamFullscreen } from '../components/ExamLockdown';
 import '../styles/home.css';
 
 export default function Home() {
@@ -8,6 +11,9 @@ export default function Home() {
   const [choosingTest, setChoosingTest] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [brandHovered, setBrandHovered] = useState(false);
+  const [resumeOpen, setResumeOpen] = useState(false);
+  const [resumeLoading, setResumeLoading] = useState(false);
+  const [resumeError, setResumeError] = useState('');
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -32,6 +38,23 @@ export default function Home() {
     } catch (error) {
       setLoadError(error.response?.data?.error || 'Could not choose an active mock test.');
       setChoosingTest(false);
+    }
+  }
+
+  async function handleResume(code) {
+    setResumeLoading(true);
+    sessionStorage.setItem('exam_lock_active', 'true');
+    await requestExamFullscreen();
+    setResumeError('');
+    try {
+      const response = await api.post('/attempts/resume', { code });
+      sessionStorage.setItem(`attempt_resume_code_${response.data.attempt_id}`, response.data.resume_code);
+      navigate(attemptRoute(response.data));
+    } catch (error) {
+      setResumeError(error.response?.data?.error || 'Could not restore this mock test.');
+      sessionStorage.removeItem('exam_lock_active');
+      await exitExamFullscreen();
+      setResumeLoading(false);
     }
   }
 
@@ -82,6 +105,12 @@ export default function Home() {
             </svg>
             {choosingTest ? 'Choosing a test...' : 'Browse Mock Tests'}
           </button>
+          <button className="hero-btn-secondary resume-hero-btn" type="button" onClick={() => { setResumeError(''); setResumeOpen(true); }}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" />
+            </svg>
+            Continue with Code
+          </button>
           <a className="hero-btn-secondary" href="/admin/login">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <rect x="3" y="11" width="18" height="10" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" />
@@ -98,7 +127,7 @@ export default function Home() {
               </svg>
             </div>
             <div className="landing-feature-title">Real exam timing</div>
-            <div className="landing-feature-text">60 minutes per section, audio that can't be paused — no shortcuts.</div>
+            <div className="landing-feature-text">35 minutes for Listening; 60 minutes for Reading and Writing — no shortcuts.</div>
           </div>
           <div className="landing-feature">
             <div className="landing-feature-icon">
@@ -120,6 +149,13 @@ export default function Home() {
           </div>
         </div>
       </header>
+      <ResumeCodeModal
+        open={resumeOpen}
+        onClose={() => setResumeOpen(false)}
+        onSubmit={handleResume}
+        loading={resumeLoading}
+        error={resumeError}
+      />
     </div>
   );
 }

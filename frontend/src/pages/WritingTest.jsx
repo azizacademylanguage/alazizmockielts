@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../api/client';
+import { attemptRoute, loadAttemptProgress, saveAttemptProgress } from '../api/attemptProgress';
 import '../styles/test.css';
 import '../styles/reading.css';
 import '../styles/writing.css';
+import TextAnnotator from '../components/TextAnnotator';
 
 const WRITING_SECONDS = 60 * 60;
 
@@ -24,20 +26,40 @@ export default function WritingTest() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [testNumber, setTestNumber] = useState(null);
+  const [ready, setReady] = useState(false);
 
   const timerRef = useRef(null);
   const finishedRef = useRef(false);
   const textsRef = useRef({ task1: '', task2: '' });
+  const currentTaskRef = useRef(1);
+  const timeLeftRef = useRef(WRITING_SECONDS);
 
   useEffect(() => {
     textsRef.current = { task1: task1Text, task2: task2Text };
   }, [task1Text, task2Text]);
+  useEffect(() => { currentTaskRef.current = currentTask; }, [currentTask]);
+  useEffect(() => { timeLeftRef.current = timeLeft; }, [timeLeft]);
 
   useEffect(() => {
-    api.get(`/tests/${testId}/questions?section=reading`)
-      .then((res) => setTestNumber(Number(res.data.test.test_number)))
+    Promise.all([
+      api.get(`/tests/${testId}/questions?section=reading`),
+      loadAttemptProgress(attemptId),
+    ])
+      .then(([testResponse, savedAttempt]) => {
+        if (savedAttempt.status === 'completed' || savedAttempt.progress.current_section !== 'writing') {
+          navigate(attemptRoute({ ...savedAttempt, attempt_id: Number(attemptId) }), { replace: true });
+          return;
+        }
+        const saved = savedAttempt.progress;
+        setTestNumber(Number(testResponse.data.test.test_number));
+        setTask1Text(saved.writing_task1_text || '');
+        setTask2Text(saved.writing_task2_text || '');
+        setCurrentTask(Math.max(1, Math.min(2, Number(saved.current_part) || 1)));
+        setTimeLeft(Number.isFinite(saved.writing_time_left) ? saved.writing_time_left : WRITING_SECONDS);
+        setReady(true);
+      })
       .catch(() => setTestNumber(1));
-  }, [testId]);
+  }, [attemptId, navigate, testId]);
 
   const finishWriting = useCallback(async () => {
     if (finishedRef.current) return;
@@ -60,6 +82,7 @@ export default function WritingTest() {
   }, [attemptId, navigate]);
 
   useEffect(() => {
+    if (!ready) return undefined;
     timerRef.current = setInterval(() => {
       setTimeLeft((prev) => {
         if (prev <= 1) {
@@ -72,7 +95,44 @@ export default function WritingTest() {
     }, 1000);
     return () => clearInterval(timerRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [ready]);
+
+  useEffect(() => {
+    if (!ready) return undefined;
+    const persist = () => {
+      if (finishedRef.current) return;
+      saveAttemptProgress(attemptId, {
+        current_section: 'writing',
+        current_part: currentTaskRef.current,
+        writing_task1_text: textsRef.current.task1,
+        writing_task2_text: textsRef.current.task2,
+        writing_time_left: timeLeftRef.current,
+      }).catch(() => {});
+    };
+    const interval = window.setInterval(persist, 1500);
+    const saveWhenHidden = () => { if (document.visibilityState === 'hidden') persist(); };
+    document.addEventListener('visibilitychange', saveWhenHidden);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', saveWhenHidden);
+      if (!finishedRef.current) persist();
+    };
+  }, [attemptId, ready]);
+
+  useEffect(() => {
+    if (!ready) return undefined;
+    const timeout = window.setTimeout(() => {
+      if (finishedRef.current) return;
+      saveAttemptProgress(attemptId, {
+        current_section: 'writing',
+        current_part: currentTask,
+        writing_task1_text: task1Text,
+        writing_task2_text: task2Text,
+        writing_time_left: timeLeftRef.current,
+      }).catch(() => {});
+    }, 300);
+    return () => window.clearTimeout(timeout);
+  }, [attemptId, currentTask, ready, task1Text, task2Text]);
 
   function formatTime(sec) {
     const m = Math.floor(sec / 60);
@@ -99,7 +159,7 @@ export default function WritingTest() {
   const task1Words = countWords(task1Text);
   const task2Words = countWords(task2Text);
 
-  if (!testNumber) {
+  if (!ready || !testNumber) {
     return <div className="loading-screen"><div className="brand-title">Preparing Writing...</div></div>;
   }
 
@@ -109,7 +169,7 @@ export default function WritingTest() {
         <div className="top-bar-left">
           <div className="logo-dot" />
           <div>
-            <div className="top-bar-title">WRITING · Mock {testNumber || testId}</div>
+            <div className="top-bar-title">WRITING · Cambridge 17 Mock {testNumber || testId}</div>
             <div className="top-bar-sub">Task {currentTask} / 2</div>
           </div>
         </div>
@@ -121,9 +181,39 @@ export default function WritingTest() {
         </div>
       </div>
 
-      <div className="writing-body">
+      <TextAnnotator
+        key={`writing-annotations-${currentTask}`}
+        className="writing-body"
+        storageKey={`ielts_annotations_${attemptId}_writing_${currentTask}`}
+      >
         <div className="prompt-panel" ref={promptPanelRef}>
-          {currentTask === 1 ? (testNumber === 2 ? (
+          {currentTask === 1 ? (testNumber === 4 ? (
+            <>
+              <div className="passage-tag">WRITING TASK 1</div>
+              <div className="passage-instruction">You should spend about 20 minutes on this task.</div>
+              <div className="task-prompt-box mock4-writing-prompt">
+                <p><b><em>The graph below shows the number of shops that closed and the number of new shops that opened in one country between 2011 and 2018.</em></b></p>
+                <p><b><em>Summarise the information by selecting and reporting the main features, and make comparisons where relevant.</em></b></p>
+              </div>
+              <div className="passage-instruction">Write at least 150 words.</div>
+              <div className="task-image-wrap mock4-writing-chart">
+                <img src="/writing/test4-shop-closures-openings.png" alt="Number of shop closures and openings from 2011 to 2018 line graph" />
+              </div>
+            </>
+          ) : testNumber === 3 ? (
+            <>
+              <div className="passage-tag">WRITING TASK 1</div>
+              <div className="passage-instruction">You should spend about 20 minutes on this task.</div>
+              <div className="task-prompt-box mock3-writing-prompt">
+                <p><b><em>The chart below gives information about how families in one country spent their weekly income in 1968 and in 2018.</em></b></p>
+                <p><b><em>Summarise the information by selecting and reporting the main features, and make comparisons where relevant.</em></b></p>
+              </div>
+              <div className="passage-instruction">Write at least 150 words.</div>
+              <div className="task-image-wrap mock3-writing-chart">
+                <img src="/writing/test3-weekly-spending-chart.png" alt="Average weekly spending by families in 1968 and 2018 bar chart" />
+              </div>
+            </>
+          ) : testNumber === 2 ? (
             <>
               <div className="passage-tag">WRITING TASK 1</div>
               <div className="task-image-wrap mock2-writing-image">
@@ -143,7 +233,31 @@ export default function WritingTest() {
               </div>
               <div className="passage-instruction" style={{ marginTop: 4 }}>Write at least 150 words.</div>
             </>
-          )) : (testNumber === 2 ? (
+          )) : (testNumber === 4 ? (
+            <>
+              <div className="passage-tag">WRITING TASK 2</div>
+              <div className="passage-instruction">You should spend about 40 minutes on this task.</div>
+              <div className="passage-instruction mock4-writing-topic">Write about the following topic:</div>
+              <div className="task-prompt-box mock4-writing-prompt">
+                <p><b><em>Nowadays, a growing number of people with health problems are trying alternative medicines and treatments instead of visiting their usual doctor.</em></b></p>
+                <p><b><em>Do you think this is a positive or a negative development?</em></b></p>
+              </div>
+              <div className="passage-instruction mock4-writing-reason">Give reasons for your answer and include any relevant examples from your own knowledge or experience.</div>
+              <div className="passage-instruction">Write at least 250 words.</div>
+            </>
+          ) : testNumber === 3 ? (
+            <>
+              <div className="passage-tag">WRITING TASK 2</div>
+              <div className="passage-instruction">You should spend about 40 minutes on this task.</div>
+              <div className="passage-instruction mock3-writing-topic">Write about the following topic:</div>
+              <div className="task-prompt-box mock3-writing-prompt">
+                <p><b><em>Some people believe that professionals, such as doctors and engineers, should be required to work in the country where they did their training. Others believe they should be free to work in another country if they wish.</em></b></p>
+                <p><b><em>Discuss both these views and give your own opinion.</em></b></p>
+              </div>
+              <div className="passage-instruction mock3-writing-reason">Give reasons for your answer and include any relevant examples from your own knowledge or experience.</div>
+              <div className="passage-instruction">Write at least 250 words.</div>
+            </>
+          ) : testNumber === 2 ? (
             <>
               <div className="passage-tag">WRITING TASK 2</div>
               <div className="passage-instruction">You should spend about 40 minutes on this task.</div>
@@ -205,7 +319,7 @@ export default function WritingTest() {
             </>
           )}
         </div>
-      </div>
+      </TextAnnotator>
 
       {submitError && (
         <div style={{ position: 'fixed', bottom: 80, left: 0, right: 0, textAlign: 'center', color: 'var(--danger)', fontSize: 13, fontWeight: 600 }}>

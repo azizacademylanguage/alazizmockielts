@@ -37,13 +37,18 @@ ielts-platform/
 
 ### Step 1: Backend (PostgreSQL)
 
+You need a Postgres database to run the backend, even locally. The easiest options:
+- Install Postgres locally (`createdb ielts`), or
+- Use a free hosted instance for local dev too (e.g. [Neon](https://neon.tech) or [Supabase](https://supabase.com)) and just point `DATABASE_URL` at it.
+
 ```bash
 cd backend
 npm install
 cp .env.example .env
-# Put your PostgreSQL connection string in DATABASE_URL.
-# OPENAI_API_KEY is optional.
-npm start                # creates schema + Mock 1/2, then runs on http://localhost:4000
+# Edit .env and set DATABASE_URL, e.g.:
+#   DATABASE_URL=postgresql://user:password@localhost:5432/ielts
+# OPENAI_API_KEY is optional (needed only for AI Writing grading).
+npm start                             # creates the schema/seeds the DB, then runs on http://localhost:4000
 ```
 
 On first run, the console prints the default admin login:
@@ -53,13 +58,6 @@ password: admin123
 ```
 
 **To enable AI Writing grading**, get an API key at https://platform.openai.com/api-keys and put it in `backend/.env` as `OPENAI_API_KEY`. Without it, Writing submissions are still saved, but the AI grading step is skipped (the student still gets their Listening/Reading bands and can retry Writing grading later from the admin panel).
-
-For local development, PostgreSQL must be installed/running. Example `DATABASE_URL`:
-
-```env
-DATABASE_URL=postgresql://postgres:password@localhost:5432/ielts_mock
-PGSSL=false
-```
 
 ### Step 2: Frontend
 
@@ -78,10 +76,13 @@ Open `http://localhost:5173` in your browser.
 ### For students
 1. On the landing page, press **"Browse Mock Tests"** — the server randomly chooses one of the active Mock Tests and opens its enrollment form.
 2. Enter your full name and date of birth (day/month/year, via a date picker)
-3. **Listening** (60 min): audio loads and plays automatically — it cannot be paused. Navigate Parts 1-4 with the numbered buttons or "Next →"; only Part 4 shows "Finish Listening"
+3. **Listening** (35 min): audio loads and plays automatically — it cannot be paused. Navigate Parts 1-4 with the numbered buttons or "Next →"; only Part 4 shows "Finish Listening"
+   - Select any test text to use **Highlight / Notes / Clear**. Annotations are saved separately for every part, passage, and writing task.
+   - The exam opens in full-screen mode. Leaving full screen locks the page until the student returns.
 4. A 30-second countdown screen then **Reading** starts automatically (60 min): split-screen layout — passage text on the left (its own scroll), questions on the right (its own scroll). 3 passages, "Next →" between them
 5. Another 30-second countdown then **Writing** starts automatically (60 min): same split-screen style — prompt/diagram on the left, answer box with a live word counter on the right. Task 1 (150 words min) then Task 2 (250 words min)
-6. On finishing Writing, the student sees the **Result** page with their Listening/Reading scores, AI-graded Writing band and feedback, and a notice that their **Speaking score and certificate are pending** — an administrator needs to assess Speaking and release the certificate. Students never see a download button here.
+6. On finishing Writing, the student sees the **Result** page. After the administrator enters Speaking, Candidate ID and Sex and releases the certificate, the student can refresh this page and download the PDF.
+7. The certificate QR code opens `/verify/<secure-token>` and then displays the same released PDF. The token is unique and certificates that have not been released cannot be opened through QR.
 
 ### For admins
 1. Go to `http://localhost:5173/admin/login`
@@ -90,7 +91,7 @@ Open `http://localhost:5173` in your browser.
 4. **Results**: every attempt with name, date of birth, Listening/Reading scores and bands, Writing band (or a "Grade with AI" button), a **Speaking** column where you pick a band (0-9 in 0.5 steps) and press Save, the resulting overall band, status, the exact date and time it was started, a **"View"** button, and a **"Download"** button for the certificate
 5. Pressing **"View"** opens a full breakdown of that attempt: every Listening and Reading question with its number, the question text, the correct answer, the student's actual answer, and a ✓/✗ result (incorrect rows are highlighted), plus the complete Writing Task 1 and Task 2 texts with their individual AI-assigned bands and feedback
 6. **Statistics**: total and completed attempt counts, a searchable/filterable full student list (search by name, filter by overall band range — name, date of birth, date/time submitted, overall band, status; read-only, no "View" button here), and a bar chart of attempts per month
-7. The certificate **Download** button only becomes active once a Speaking band has been entered — this is intentional, since the platform is designed so students never receive the PDF directly. An admin downloads it and hands it to the student through whatever channel they choose.
+7. In **View**, enter Candidate ID and Sex, save them, then press **Release certificate to student**. The admin can download the PDF immediately; the student can download it using their recovery code. Scanning the PDF QR opens the same verified PDF.
 
 ## Deploying to production (Railway + Netlify)
 
@@ -104,16 +105,18 @@ The backend goes to **Railway**, the frontend goes to **Netlify**. They're deplo
 4. Set these other **environment variables** on the backend service:
    ```
    JWT_SECRET=<any long random string>
-   ADMIN_USERNAME=admin
-   ADMIN_PASSWORD=<a strong private password>
    OPENAI_API_KEY=<your OpenAI key, for Writing grading>
    FRONTEND_URL=https://your-site.netlify.app
-   PGSSL=false
+   PUBLIC_APP_URL=https://your-site.netlify.app
    ```
-   (`FRONTEND_URL` can be added after your Netlify site exists. It also accepts comma-separated URLs if you use both a Netlify domain and a custom domain.)
-5. Railway auto-detects Node.js (via `nixpacks.toml`) and runs `npm ci --omit=dev` then `npm start`. On the first start, the schema, admin account, Mock Test 1 and Mock Test 2 are seeded automatically. Do not run a separate seed command.
-6. Railway assigns a public URL like `https://your-app.up.railway.app`. Open `https://your-app.up.railway.app/api/health`; it must return `status: ok`.
-7. Both Listening audio files are committed under `backend/uploads/`, so they deploy automatically with the code.
+   (`FRONTEND_URL` can be added after your Netlify site exists — leave it out at first, everything still works with open CORS. `PGSSL` should stay unset in production so SSL is used against Railway's managed Postgres.)
+5. Railway auto-detects Node.js (via `nixpacks.toml`) and runs `npm install` then `npm start`. Railway assigns a public URL like `https://your-app.up.railway.app` — note it down, the frontend needs it.
+6. **Seed the database once**, after the first successful deploy: open a Railway shell (`railway shell` via the Railway CLI, or the "Run a command" option in the dashboard, from within the `backend` directory) and run:
+   ```bash
+   npm run seed
+   ```
+   Don't run this again later - re-seeding overwrites the `questions` table, wiping any answers you've entered. Enter correct answers directly in the database instead (e.g. via Railway's Postgres data tab, or `psql`), or update `backend/db/seed.js` and re-seed deliberately, understanding it resets that table.
+7. The `backend/uploads/IELTS_Test1_Full_Listening.mp3` audio file is committed to the repo, so it deploys automatically with the code - no manual upload needed.
 
 ### Frontend on Netlify
 
@@ -129,7 +132,7 @@ The backend goes to **Railway**, the frontend goes to **Netlify**. They're deplo
 
 ### Local development is unaffected
 
-None of this changes how you run things locally: `VITE_API_URL` and `FRONTEND_URL` are simply left unset, and everything falls back to `localhost:4000` / open CORS exactly as before, against your local Postgres.
+For normal same-computer local use, leave `VITE_API_URL`, `FRONTEND_URL` and `PUBLIC_APP_URL` empty. For scanning a local certificate QR from a phone, put your computer's LAN address in `backend/.env`, for example `PUBLIC_APP_URL=http://192.168.1.20:5173`, and open that same address on the phone. Production QR codes must use the Netlify address.
 
 ## Important: entering the correct answers
 

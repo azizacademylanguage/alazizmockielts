@@ -4,14 +4,103 @@ const { correctToBand, calculateOverallBand, bandToCEFR } = require('../db/bandS
 const { requireAdminAuth } = require('../middleware/auth');
 const { gradeWriting } = require('../db/writingGrader');
 const { generateCertificatePdf } = require('../db/certificateGenerator');
+const crypto = require('crypto');
 
 const router = express.Router();
 
+function parseStoredJson(value, fallback = {}) {
+  try {
+    const parsed = JSON.parse(value || '');
+    return parsed && typeof parsed === 'object' ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+async function generateResumeCode() {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const code = String(crypto.randomInt(100000, 1000000));
+    const { rows } = await pool.query('SELECT id FROM attempts WHERE resume_code = $1', [code]);
+    if (!rows[0]) return code;
+  }
+  throw new Error('Could not generate a unique resume code.');
+}
+
+async function getProgress(attemptId) {
+  await pool.query('INSERT OR IGNORE INTO attempt_progress (attempt_id) VALUES ($1)', [attemptId]);
+  const { rows } = await pool.query('SELECT * FROM attempt_progress WHERE attempt_id = $1', [attemptId]);
+  return rows[0];
+}
+
+function formatProgress(progress) {
+  return {
+    current_section: progress.current_section,
+    current_part: Number(progress.current_part) || 1,
+    listening_answers: parseStoredJson(progress.listening_answers),
+    reading_answers: parseStoredJson(progress.reading_answers),
+    writing_task1_text: progress.writing_task1_text || '',
+    writing_task2_text: progress.writing_task2_text || '',
+    listening_time_left: Number(progress.listening_time_left),
+    reading_time_left: Number(progress.reading_time_left),
+    writing_time_left: Number(progress.writing_time_left),
+    audio_position: Number(progress.audio_position) || 0,
+    updated_at: progress.updated_at,
+  };
+}
+
+async function ensureCertificateToken(attempt) {
+  if (attempt.certificate_token) return attempt.certificate_token;
+  for (let tokenAttempt = 0; tokenAttempt < 10; tokenAttempt++) {
+    const token = crypto.randomBytes(24).toString('hex');
+    const { rows } = await pool.query('SELECT id FROM attempts WHERE certificate_token = $1', [token]);
+    if (!rows[0]) {
+      await pool.query('UPDATE attempts SET certificate_token = $1 WHERE id = $2', [token, attempt.id]);
+      attempt.certificate_token = token;
+      return token;
+    }
+  }
+  throw new Error('Could not create a certificate verification token.');
+}
+
+async function buildCertificate(attempt) {
+  const certificateToken = await ensureCertificateToken(attempt);
+  const frontendUrl = String(process.env.PUBLIC_APP_URL || process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
+  return generateCertificatePdf({
+    studentName: attempt.full_name,
+    firstName: attempt.first_name,
+    familyName: attempt.family_name,
+    birthDate: attempt.birth_date,
+    birthYear: attempt.birth_year,
+    testTitle: attempt.test_title,
+    testDate: new Date(attempt.finished_at || attempt.started_at).toLocaleDateString('en-GB', {
+      year: 'numeric', month: '2-digit', day: '2-digit',
+    }),
+    listeningBand: attempt.listening_band,
+    readingBand: attempt.reading_band,
+    writingBand: attempt.writing_band,
+    speakingBand: attempt.speaking_band,
+    overallBand: attempt.overall_band,
+    cefrLevel: bandToCEFR(attempt.overall_band),
+    certificateId: `ALZ-${String(attempt.id).padStart(6, '0')}`,
+    candidateId: attempt.candidate_id,
+    sex: attempt.sex,
+    reportNumber: `ALZTRF-${String(attempt.id).padStart(7, '0')}`,
+    verificationUrl: `${frontendUrl}/verify/${certificateToken}`,
+  });
+}
+
 // POST /api/attempts/start -> start a new attempt for a student
 router.post('/start', async (req, res) => {
-  const { full_name, birth_date, birth_year, phone, test_id } = req.body;
-  if (!full_name || !test_id) {
-    return res.status(400).json({ error: 'Full name and test selection are required.' });
+  const { first_name, family_name, full_name, birth_date, birth_year, phone, test_id } = req.body;
+  const cleanFirstName = String(first_name || '').trim();
+  const cleanFamilyName = String(family_name || '').trim();
+  const legacyFullName = String(full_name || '').trim();
+  const displayName = cleanFirstName && cleanFamilyName
+    ? `${cleanFirstName} ${cleanFamilyName}`
+    : legacyFullName;
+
+  if (!displayName || !test_id) {
+    return res.status(400).json({ error: 'First name, family name and test selection are required.' });
   }
 
   try {
@@ -24,20 +113,132 @@ router.post('/start', async (req, res) => {
     const derivedYear = birth_date ? Number(String(birth_date).slice(0, 4)) : (birth_year || null);
 
     const { rows: studentRows } = await pool.query(
-      'INSERT INTO students (full_name, birth_date, birth_year, phone) VALUES ($1, $2, $3, $4) RETURNING id',
-      [full_name, birth_date || null, derivedYear, phone || null]
+      `INSERT INTO students (full_name, first_name, family_name, birth_date, birth_year, phone)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+      [displayName, cleanFirstName || null, cleanFamilyName || null, birth_date || null, derivedYear, phone || null]
     );
     const studentId = studentRows[0].id;
 
+    const resumeCode = await generateResumeCode();
     const { rows: attemptRows } = await pool.query(
-      'INSERT INTO attempts (student_id, test_id, status) VALUES ($1, $2, $3) RETURNING id',
-      [studentId, test_id, 'in_progress']
+      'INSERT INTO attempts (student_id, test_id, status, resume_code) VALUES ($1, $2, $3, $4) RETURNING id',
+      [studentId, test_id, 'in_progress', resumeCode]
     );
+    await getProgress(attemptRows[0].id);
 
-    res.json({ attempt_id: attemptRows[0].id, student_id: studentId });
+    res.json({ attempt_id: attemptRows[0].id, student_id: studentId, resume_code: resumeCode });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Could not start the attempt.' });
+  }
+});
+
+// POST /api/attempts/resume -> recover an attempt with the six-digit code.
+router.post('/resume', async (req, res) => {
+  const code = String(req.body.code || '').replace(/\D/g, '').slice(0, 6);
+  if (code.length !== 6) return res.status(400).json({ error: 'Enter the complete 6-digit code.' });
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT a.id AS attempt_id, a.test_id, a.status, a.resume_code,
+              s.full_name, s.birth_date, t.title AS test_title, t.test_number
+       FROM attempts a
+       JOIN students s ON a.student_id = s.id
+       JOIN tests t ON a.test_id = t.id
+       WHERE a.resume_code = $1`,
+      [code]
+    );
+    const attempt = rows[0];
+    if (!attempt) return res.status(404).json({ error: 'This recovery code was not found.' });
+    const progress = await getProgress(attempt.attempt_id);
+    res.json({ ...attempt, progress: formatProgress(progress) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Could not restore this mock test.' });
+  }
+});
+
+// GET/PATCH progress keeps unfinished answers and clocks paused while the browser is closed.
+router.get('/:id/progress', async (req, res) => {
+  try {
+    const attempt = await getAttempt(req.params.id);
+    if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
+    const progress = await getProgress(attempt.id);
+    res.json({
+      attempt_id: attempt.id,
+      test_id: attempt.test_id,
+      status: attempt.status,
+      resume_code: attempt.resume_code,
+      progress: formatProgress(progress),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Could not load saved progress.' });
+  }
+});
+
+router.patch('/:id/progress', async (req, res) => {
+  try {
+    const attempt = await getAttempt(req.params.id);
+    if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
+    if (attempt.status === 'completed') return res.json({ success: true, completed: true });
+
+    const current = await getProgress(attempt.id);
+    const sectionOrder = { listening: 1, reading: 2, writing: 3, completed: 4 };
+    const requestedSection = ['listening', 'reading', 'writing'].includes(req.body.current_section)
+      ? req.body.current_section
+      : current.current_section;
+    // Autosave so'rovlari bir vaqtda yo'lga chiqishi mumkin. Kechikib kelgan
+    // eski bo'lim so'rovi testni Writingdan Readingga (yoki Readingdan
+    // Listeningga) qaytarishiga hech qachon ruxsat bermaymiz.
+    const movingBackward = (sectionOrder[requestedSection] || 0) < (sectionOrder[current.current_section] || 0);
+    const section = movingBackward ? current.current_section : requestedSection;
+    const maxPart = section === 'reading' ? 3 : section === 'writing' ? 2 : 4;
+    const requestedPart = Number(req.body.current_part);
+    const part = movingBackward
+      ? current.current_part
+      : Number.isFinite(requestedPart)
+      ? Math.max(1, Math.min(maxPart, Math.floor(requestedPart)))
+      : current.current_part;
+    const clampTime = (value, fallback, maximum = 3600) => {
+      const number = Number(value);
+      return Number.isFinite(number) ? Math.max(0, Math.min(maximum, Math.floor(number))) : Math.min(Number(fallback) || maximum, maximum);
+    };
+    const audioPosition = Number(req.body.audio_position);
+
+    await pool.query(
+      `UPDATE attempt_progress SET
+         current_section = $1,
+         current_part = $2,
+         listening_answers = $3,
+         reading_answers = $4,
+         writing_task1_text = $5,
+         writing_task2_text = $6,
+         listening_time_left = $7,
+         reading_time_left = $8,
+         writing_time_left = $9,
+         audio_position = $10,
+         updated_at = NOW()
+       WHERE attempt_id = $11`,
+      [
+        section,
+        part,
+        req.body.listening_answers !== undefined ? JSON.stringify(req.body.listening_answers || {}) : current.listening_answers,
+        req.body.reading_answers !== undefined ? JSON.stringify(req.body.reading_answers || {}) : current.reading_answers,
+        req.body.writing_task1_text !== undefined ? String(req.body.writing_task1_text || '') : current.writing_task1_text,
+        req.body.writing_task2_text !== undefined ? String(req.body.writing_task2_text || '') : current.writing_task2_text,
+        clampTime(req.body.listening_time_left, current.listening_time_left, 2100),
+        clampTime(req.body.reading_time_left, current.reading_time_left),
+        clampTime(req.body.writing_time_left, current.writing_time_left),
+        Number.isFinite(audioPosition) ? Math.max(0, audioPosition) : current.audio_position,
+        attempt.id,
+      ]
+    );
+
+    res.json({ success: true, updated_at: new Date().toISOString() });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Could not save progress.' });
   }
 });
 
@@ -58,17 +259,30 @@ async function gradeSection(attemptId, testId, section, answers) {
       if (q.question_type === 'mcq_multi') {
         try {
           const correctArr = JSON.parse(q.correct_answer);
-          const studentArr = Array.isArray(studentAns) ? studentAns : [studentAns];
-          const setsMatch = correctArr.length === studentArr.length &&
-            correctArr.every((v) => studentArr.includes(v));
-          isCorrect = setsMatch ? 1 : 0;
+          if (Array.isArray(studentAns)) {
+            const studentArr = studentAns.map((value) => String(value).trim().toLowerCase());
+            const normalizedCorrect = correctArr.map((value) => String(value).trim().toLowerCase());
+            const setsMatch = normalizedCorrect.length === studentArr.length &&
+              normalizedCorrect.every((value) => studentArr.includes(value));
+            isCorrect = setsMatch ? 1 : 0;
+          } else {
+            const normalizedStudent = String(studentAns).trim().toLowerCase();
+            isCorrect = correctArr.some((value) => String(value).trim().toLowerCase() === normalizedStudent) ? 1 : 0;
+          }
         } catch (e) {
           isCorrect = 0;
         }
       } else {
-        const normalizedCorrect = String(q.correct_answer).trim().toLowerCase();
         const normalizedStudent = String(studentAns).trim().toLowerCase();
-        isCorrect = normalizedCorrect === normalizedStudent ? 1 : 0;
+        try {
+          const acceptedAnswers = JSON.parse(q.correct_answer);
+          isCorrect = Array.isArray(acceptedAnswers) && acceptedAnswers.some(
+            (value) => String(value).trim().toLowerCase() === normalizedStudent
+          ) ? 1 : 0;
+        } catch (e) {
+          const normalizedCorrect = String(q.correct_answer).trim().toLowerCase();
+          isCorrect = normalizedCorrect === normalizedStudent ? 1 : 0;
+        }
       }
     }
 
@@ -137,6 +351,7 @@ router.post('/:id/submit', async (req, res) => {
         band,
         attempt.id,
       ]);
+      await pool.query("UPDATE attempt_progress SET current_section = 'reading', current_part = 1, updated_at = NOW() WHERE attempt_id = $1", [attempt.id]);
 
       return res.json({
         attempt_id: attempt.id,
@@ -160,6 +375,7 @@ router.post('/:id/submit', async (req, res) => {
        WHERE id = $5`,
       [correctCount, band, overallCorrect, overallTotal, attempt.id]
     );
+    await pool.query("UPDATE attempt_progress SET current_section = 'writing', current_part = 1, updated_at = NOW() WHERE attempt_id = $1", [attempt.id]);
 
     res.json({
       attempt_id: attempt.id,
@@ -197,6 +413,7 @@ router.post('/:id/submit-writing', async (req, res) => {
        WHERE id = $3`,
       [task1_text || '', task2_text || '', attempt.id]
     );
+    await pool.query("UPDATE attempt_progress SET current_section = 'completed', updated_at = NOW() WHERE attempt_id = $1", [attempt.id]);
 
     // Try to grade Writing with AI right away. If it fails (e.g. no API key configured),
     // we still mark the attempt as completed - an admin can trigger grading later.
@@ -300,7 +517,7 @@ router.patch('/:id/speaking', requireAdminAuth, async (req, res) => {
       return res.status(404).json({ error: 'Attempt not found.' });
     }
 
-    await pool.query('UPDATE attempts SET speaking_band = $1, speaking_graded_at = NOW() WHERE id = $2', [
+    await pool.query('UPDATE attempts SET speaking_band = $1, speaking_graded_at = NOW(), certificate_released = 0 WHERE id = $2', [
       band,
       attempt.id,
     ]);
@@ -315,6 +532,31 @@ router.patch('/:id/speaking', requireAdminAuth, async (req, res) => {
   }
 });
 
+// PATCH /api/attempts/:id/candidate-details -> admin fills the two TRF-only fields.
+router.patch('/:id/candidate-details', requireAdminAuth, async (req, res) => {
+  const { id } = req.params;
+  const candidateId = String(req.body.candidate_id || '').trim().toUpperCase();
+  const sex = String(req.body.sex || '').trim().toUpperCase();
+
+  if (!candidateId) {
+    return res.status(400).json({ error: 'Candidate ID is required.' });
+  }
+  if (!['M', 'F'].includes(sex)) {
+    return res.status(400).json({ error: 'Sex must be M or F.' });
+  }
+
+  try {
+    const attempt = await getAttempt(id);
+    if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
+
+    await pool.query('UPDATE attempts SET candidate_id = $1, sex = $2, certificate_released = 0 WHERE id = $3', [candidateId, sex, id]);
+    res.json({ success: true, candidate_id: candidateId, sex });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Could not save candidate details.' });
+  }
+});
+
 // PATCH /api/attempts/:id/release-certificate -> admin marks the certificate as ready/released
 router.patch('/:id/release-certificate', requireAdminAuth, async (req, res) => {
   const { id } = req.params;
@@ -323,11 +565,154 @@ router.patch('/:id/release-certificate', requireAdminAuth, async (req, res) => {
     if (!attempt) {
       return res.status(404).json({ error: 'Attempt not found.' });
     }
+    if (attempt.status !== 'completed') {
+      return res.status(400).json({ error: 'The mock test is not completed yet.' });
+    }
+    if (attempt.speaking_band == null) {
+      return res.status(400).json({ error: 'Enter the Speaking band before releasing the certificate.' });
+    }
+    if (!attempt.candidate_id || !attempt.sex) {
+      return res.status(400).json({ error: 'Save the Candidate ID and Sex before releasing the certificate.' });
+    }
+    const certificateToken = await ensureCertificateToken(attempt);
     await pool.query('UPDATE attempts SET certificate_released = 1 WHERE id = $1', [id]);
-    res.json({ success: true });
+    res.json({ success: true, certificate_token: certificateToken });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Could not release the certificate.' });
+  }
+});
+
+// Public QR verification. The opaque token reveals only a released certificate.
+router.get('/verify/:token', async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT a.*, s.full_name, s.first_name, s.family_name, s.birth_date, t.title AS test_title
+       FROM attempts a
+       JOIN students s ON a.student_id = s.id
+       JOIN tests t ON a.test_id = t.id
+       WHERE a.certificate_token = $1`,
+      [req.params.token]
+    );
+    const attempt = rows[0];
+    if (!attempt || Number(attempt.certificate_released) !== 1) {
+      return res.status(404).json({ error: 'This certificate is not valid or has not been released.' });
+    }
+    res.json({
+      verified: true,
+      candidate: attempt.full_name,
+      candidate_id: attempt.candidate_id,
+      test_title: attempt.test_title,
+      test_date: attempt.finished_at || attempt.started_at,
+      listening_band: attempt.listening_band,
+      reading_band: attempt.reading_band,
+      writing_band: attempt.writing_band,
+      speaking_band: attempt.speaking_band,
+      overall_band: attempt.overall_band,
+      report_number: `ALZTRF-${String(attempt.id).padStart(7, '0')}`,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Could not verify this certificate.' });
+  }
+});
+
+router.get('/verify/:token/pdf', async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT a.*, s.full_name, s.first_name, s.family_name, s.birth_year, s.birth_date, t.title AS test_title
+       FROM attempts a
+       JOIN students s ON a.student_id = s.id
+       JOIN tests t ON a.test_id = t.id
+       WHERE a.certificate_token = $1`,
+      [req.params.token]
+    );
+    const attempt = rows[0];
+    if (!attempt || Number(attempt.certificate_released) !== 1) {
+      return res.status(404).json({ error: 'This certificate is not valid or has not been released.' });
+    }
+    const pdfBuffer = await buildCertificate(attempt);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="AL-AZIZ-Verified-TRF-${attempt.id}.pdf"`);
+    res.send(pdfBuffer);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Could not open the verified certificate PDF.' });
+  }
+});
+
+// GET /api/attempts/:id/result?code=123456 -> result and certificate readiness for the student.
+router.get('/:id/result', async (req, res) => {
+  const code = String(req.query.code || '').replace(/\D/g, '').slice(0, 6);
+  if (code.length !== 6) return res.status(400).json({ error: 'Enter the complete 6-digit recovery code.' });
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT a.*, s.full_name, s.first_name, s.family_name, t.title AS test_title
+       FROM attempts a
+       JOIN students s ON a.student_id = s.id
+       JOIN tests t ON a.test_id = t.id
+       WHERE a.id = $1 AND a.resume_code = $2`,
+      [req.params.id, code]
+    );
+    const attempt = rows[0];
+    if (!attempt) return res.status(404).json({ error: 'Result not found for this recovery code.' });
+    if (attempt.status !== 'completed') return res.status(409).json({ error: 'This mock test is not completed yet.' });
+
+    res.json({
+      attempt_id: attempt.id,
+      full_name: attempt.full_name,
+      listening_score: attempt.listening_score,
+      listening_band: attempt.listening_band,
+      reading_score: attempt.reading_score,
+      reading_band: attempt.reading_band,
+      writing_band: attempt.writing_band,
+      writing_task1_band: attempt.writing_task1_band,
+      writing_task2_band: attempt.writing_task2_band,
+      writing_feedback: attempt.writing_feedback ? JSON.parse(attempt.writing_feedback) : null,
+      speaking_band: attempt.speaking_band,
+      overall_band: attempt.overall_band,
+      candidate_id: attempt.candidate_id,
+      sex: attempt.sex,
+      certificate_released: Number(attempt.certificate_released) === 1,
+      certificate_ready: Number(attempt.certificate_released) === 1 && attempt.speaking_band != null && Boolean(attempt.candidate_id && attempt.sex),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Could not load the result.' });
+  }
+});
+
+// GET /api/attempts/:id/certificate/student?code=123456 -> released PDF for that student only.
+router.get('/:id/certificate/student', async (req, res) => {
+  const code = String(req.query.code || '').replace(/\D/g, '').slice(0, 6);
+  if (code.length !== 6) return res.status(400).json({ error: 'Enter the complete 6-digit recovery code.' });
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT a.*, s.full_name, s.first_name, s.family_name, s.birth_year, s.birth_date, t.title AS test_title
+       FROM attempts a
+       JOIN students s ON a.student_id = s.id
+       JOIN tests t ON a.test_id = t.id
+       WHERE a.id = $1 AND a.resume_code = $2`,
+      [req.params.id, code]
+    );
+    const attempt = rows[0];
+    if (!attempt) return res.status(404).json({ error: 'Certificate not found for this recovery code.' });
+    if (Number(attempt.certificate_released) !== 1) {
+      return res.status(403).json({ error: 'The administrator has not released this certificate yet.' });
+    }
+    if (!attempt.candidate_id || !attempt.sex || attempt.speaking_band == null) {
+      return res.status(409).json({ error: 'The certificate details are not complete yet.' });
+    }
+
+    const pdfBuffer = await buildCertificate(attempt);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="AL-AZIZ-TRF-${attempt.id}.pdf"`);
+    res.send(pdfBuffer);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to generate the certificate PDF.' });
   }
 });
 
@@ -339,7 +724,7 @@ router.get('/:id/certificate', requireAdminAuth, async (req, res) => {
 
   try {
     const { rows } = await pool.query(
-      `SELECT a.*, s.full_name, s.birth_year, s.birth_date, t.title AS test_title
+      `SELECT a.*, s.full_name, s.first_name, s.family_name, s.birth_year, s.birth_date, t.title AS test_title
        FROM attempts a
        JOIN students s ON a.student_id = s.id
        JOIN tests t ON a.test_id = t.id
@@ -354,23 +739,11 @@ router.get('/:id/certificate', requireAdminAuth, async (req, res) => {
     if (attempt.status !== 'completed') {
       return res.status(400).json({ error: 'This attempt is not completed yet.' });
     }
+    if (!attempt.candidate_id || !attempt.sex) {
+      return res.status(400).json({ error: 'Save the Candidate ID and Sex before generating the certificate.' });
+    }
 
-    const pdfBuffer = await generateCertificatePdf({
-      studentName: attempt.full_name,
-      birthDate: attempt.birth_date,
-      birthYear: attempt.birth_year,
-      testTitle: attempt.test_title,
-      testDate: new Date(attempt.finished_at || attempt.started_at).toLocaleDateString('en-GB', {
-        year: 'numeric', month: 'long', day: 'numeric',
-      }),
-      listeningBand: attempt.listening_band,
-      readingBand: attempt.reading_band,
-      writingBand: attempt.writing_band,
-      speakingBand: attempt.speaking_band,
-      overallBand: attempt.overall_band,
-      cefrLevel: bandToCEFR(attempt.overall_band),
-      certificateId: `ALZ-${String(attempt.id).padStart(6, '0')}`,
-    });
+    const pdfBuffer = await buildCertificate(attempt);
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="IELTS-Mock-Certificate-${attempt.id}.pdf"`);
@@ -421,6 +794,8 @@ router.get('/stats/overview', requireAdminAuth, async (req, res) => {
       SELECT
         a.id AS attempt_id,
         s.full_name,
+        s.first_name,
+        s.family_name,
         s.birth_date,
         s.birth_year,
         t.test_number,
@@ -479,6 +854,9 @@ router.get('/', requireAdminAuth, async (req, res) => {
         a.total_questions,
         a.band_score,
         a.certificate_released,
+        a.candidate_id,
+        a.sex,
+        a.resume_code,
         CASE WHEN a.writing_task1_text IS NOT NULL AND a.writing_task1_text != '' THEN 1 ELSE 0 END AS has_writing,
         a.status,
         a.started_at,
@@ -502,7 +880,7 @@ router.get('/:id', requireAdminAuth, async (req, res) => {
 
   try {
     const { rows } = await pool.query(
-      `SELECT a.*, s.full_name, s.birth_year, s.birth_date, s.phone, t.title AS test_title
+      `SELECT a.*, s.full_name, s.first_name, s.family_name, s.birth_year, s.birth_date, s.phone, t.title AS test_title
        FROM attempts a
        JOIN students s ON a.student_id = s.id
        JOIN tests t ON a.test_id = t.id

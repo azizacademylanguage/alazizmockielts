@@ -153,8 +153,110 @@
 .mock2-sentence-completion .note-line{ margin-bottom:15px; line-height:1.8; }
 .mock2-sentence-completion .note-line>b{ margin-right:7px; color:var(--accent); }
 
+.mock3-reading-notes .note-line{ line-height:1.8; margin-bottom:8px; }
+.mock3-reading-notes .note-input{ min-width:120px; }
+.mock3-notes-sub{ margin-top:18px; }
+.mock3-reading-multi .q-group{ margin:0; }
+.mock3-sentence-completion .note-line{ padding:8px 0; }
+.mock3-reading-match .match-label{ padding-right:8px; }
+.mock3-bedrock-summary .word-bank{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+
+/* Mock Test 4 Reading */
+.mock4-reading-study{ overflow:hidden; }
+.mock4-study-row{ display:grid; grid-template-columns:130px minmax(0,1fr); border:1px solid var(--line); border-top:0; }
+.mock4-study-row:first-of-type{ border-top:1px solid var(--line); }
+.mock4-study-row > b{ padding:12px; border-right:1px solid var(--line); background:var(--bg-panel-2); }
+.mock4-study-row > span{ padding:12px; line-height:1.8; }
+.mock4-demographic-summary,.mock4-research-summary{ border:1px solid var(--line); border-radius:10px; padding:18px; }
+.mock4-demographic-summary p,.mock4-research-summary p{ line-height:1.9; }
+.mock4-reading-multi{ margin-top:32px; }
+.mock4-reading-match .match-label{ line-height:1.45; }
+
+@media (max-width:640px){
+  .mock3-bedrock-summary .word-bank{ grid-template-columns:1fr; }
+  .mock3-reading-notes .note-input{ min-width:84px; }
+  .mock4-study-row{ grid-template-columns:88px minmax(0,1fr); }
+  .mock4-study-row > b,.mock4-study-row > span{ padding:8px; }
+  .mock4-demographic-summary,.mock4-research-summary{ padding:12px 9px; }
+}
+
 @media (max-width: 900px){
   .reading-body{ flex-direction: column; overflow-y: auto; }
   .passage-panel, .questions-panel{ width: 100%; height: auto; overflow-y: visible; padding: 22px 18px 30px 18px; }
   .passage-panel{ border-right: none; border-bottom: 1px solid var(--line); }
+}
+
+/* Barcha Reading testlari uchun bitta toza uslub */
+.reading-screen,
+.reading-body,
+.passage-panel,
+.questions-panel{ background:#fff; }
+.reading-screen{ width:100%; overflow-x:hidden; }
+.passage-panel,
+.questions-panel{ min-width:0; }
+.passage-panel{ border-right:1px solid var(--line); }
+.questions-panel .q-group{
+  padding:18px 0;
+  border:0;
+  border-bottom:1px solid var(--line);
+  border-radius:0;
+  background:#fff;
+  box-shadow:none;
+}
+.rc-instruction-box{
+  padding:11px 0 11px 14px;
+  border:0;
+  border-left:3px solid var(--accent);
+  border-radius:0;
+  background:#fff;
+}
+.tfng-question{
+  padding:16px 0;
+  margin:0;
+  border-bottom:1px solid #E8EBF0;
+}
+.tfng-option{
+  min-height:40px;
+  padding:8px 14px;
+  border:1px solid #D6DCE6;
+  border-radius:10px;
+  background:#fff;
+}
+.tfng-option:hover{ border-color:#9EABC0; background:#fff; }
+.tfng-option.selected{
+  border-color:var(--accent);
+  background:var(--accent-soft);
+  color:var(--accent);
+  box-shadow:0 0 0 1px var(--accent);
+}
+.word-bank{
+  padding:14px 0;
+  border-left:0;
+  border-right:0;
+}
+.word-bank-item{
+  border:1px solid #D6DCE6;
+  border-radius:10px;
+  background:#fff;
+}
+.mock2-reading-notes,
+.mock4-demographic-summary,
+.mock4-research-summary{
+  padding:16px 0;
+  border:0;
+  border-top:1px solid var(--line);
+  border-bottom:1px solid var(--line);
+  border-radius:0;
+  background:#fff;
+}
+.mock4-study-row{
+  border-color:#DDE2EA;
+  background:#fff;
+}
+.mock4-study-row > b{
+  border-color:#DDE2EA;
+  background:#fff;
+}
+@media(max-width:900px){
+  .passage-panel{ border-right:0; }
 }

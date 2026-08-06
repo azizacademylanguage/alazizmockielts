@@ -29,4 +29,9 @@ export function mediaUrl(path) {
   return `${API_BASE}${path}`;
 }
 
+export function publicApiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  return `${baseURL}${cleanPath}`;
+}
+
 export default api;

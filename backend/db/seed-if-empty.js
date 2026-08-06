@@ -14,13 +14,25 @@ async function main() {
     runSeed('seed.js', 'Mock Test 1');
   }
 
+  console.log('Checking Mock Test 1 Listening and Reading answers...');
+  runSeed('seed-test1-answers.js', 'Mock Test 1 answers');
+
   if (!existing.has(2)) {
     console.log('Mock Test 2 is missing; seeding it...');
     runSeed('seed-test2.js', 'Mock Test 2');
   }
 
+  console.log('Checking Mock Test 2 Listening and Reading answers...');
+  runSeed('seed-test2-answers.js', 'Mock Test 2 answers');
+
+  console.log(existing.has(3) ? 'Checking Mock Test 3 sections...' : 'Mock Test 3 is missing; seeding it...');
+  runSeed('seed-test3.js', 'Mock Test 3');
+
+  console.log(existing.has(4) ? 'Checking Mock Test 4 sections...' : 'Mock Test 4 is missing; seeding it...');
+  runSeed('seed-test4.js', 'Mock Test 4');
+
   if (existing.has(1) && existing.has(2)) {
-    console.log('Mock Tests 1 and 2 already exist; automatic seed skipped.');
+    console.log('Mock Tests 1 and 2 already exist; their automatic seed was skipped.');
   }
 }
 

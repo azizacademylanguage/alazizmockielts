@@ -11,19 +11,10 @@ const adminAuthRouter = require('./routes/adminAuth');
 const app = express();
 const PORT = process.env.PORT || 4000;
 
-// FRONTEND_URL accepts one URL or a comma-separated list (Netlify URL + custom domain).
-// If it is unset, all origins are allowed for local development.
-const allowedOrigins = (process.env.FRONTEND_URL || '')
-  .split(',')
-  .map((origin) => origin.trim().replace(/\/$/, ''))
-  .filter(Boolean);
-
-app.use(cors(allowedOrigins.length ? {
-  origin(origin, callback) {
-    if (!origin || allowedOrigins.includes(origin.replace(/\/$/, ''))) return callback(null, true);
-    return callback(new Error('Origin is not allowed by CORS'));
-  },
-} : {}));
+// CORS: if FRONTEND_URL is set (e.g. your Netlify site), only that origin is allowed.
+// Otherwise all origins are allowed - fine for local development.
+const allowedOrigin = process.env.FRONTEND_URL;
+app.use(cors(allowedOrigin ? { origin: allowedOrigin } : {}));
 
 app.use(express.json({ limit: '5mb' }));
 

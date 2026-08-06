@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../api/client';
+import { attemptRoute, loadAttemptProgress, saveAttemptProgress } from '../api/attemptProgress';
 import ReadingPassage1 from '../components/reading/ReadingPassage1';
 import ReadingPassage2 from '../components/reading/ReadingPassage2';
 import ReadingPassage3 from '../components/reading/ReadingPassage3';
@@ -9,7 +10,12 @@ import ReadingPart2 from '../components/reading/ReadingPart2Questions';
 import ReadingPart3 from '../components/reading/ReadingPart3Questions';
 import { Mock2ReadingPassage1, Mock2ReadingPassage2, Mock2ReadingPassage3 } from '../components/mock2/Mock2ReadingPassages';
 import { Mock2ReadingPart1, Mock2ReadingPart2, Mock2ReadingPart3 } from '../components/mock2/Mock2ReadingQuestions';
+import { Mock3ReadingPassage1, Mock3ReadingPassage2, Mock3ReadingPassage3 } from '../components/mock3/Mock3ReadingPassages';
+import { Mock3ReadingPart1, Mock3ReadingPart2, Mock3ReadingPart3 } from '../components/mock3/Mock3ReadingQuestions';
+import { Mock4ReadingPassage1, Mock4ReadingPassage2, Mock4ReadingPassage3 } from '../components/mock4/Mock4ReadingPassages';
+import { Mock4ReadingPart1, Mock4ReadingPart2, Mock4ReadingPart3 } from '../components/mock4/Mock4ReadingQuestions';
 import TransitionScreen from '../components/TransitionScreen';
+import TextAnnotator from '../components/TextAnnotator';
 import '../styles/test.css';
 import '../styles/reading.css';
 
@@ -19,7 +25,7 @@ export default function ReadingTest() {
   const { testId, attemptId } = useParams();
   const navigate = useNavigate();
 
-  const [stage, setStage] = useState('testing'); // testing -> transition
+  const [stage, setStage] = useState('loading'); // loading -> testing -> transition
   const [currentPassage, setCurrentPassage] = useState(1);
   const [answers, setAnswers] = useState({});
   const [timeLeft, setTimeLeft] = useState(READING_SECONDS);
@@ -30,13 +36,31 @@ export default function ReadingTest() {
   const timerRef = useRef(null);
   const finishedRef = useRef(false);
   const answersRef = useRef(answers);
+  const currentPassageRef = useRef(1);
+  const timeLeftRef = useRef(READING_SECONDS);
   useEffect(() => { answersRef.current = answers; }, [answers]);
+  useEffect(() => { currentPassageRef.current = currentPassage; }, [currentPassage]);
+  useEffect(() => { timeLeftRef.current = timeLeft; }, [timeLeft]);
 
   useEffect(() => {
-    api.get(`/tests/${testId}/questions?section=reading`)
-      .then((res) => setTestNumber(Number(res.data.test.test_number)))
+    Promise.all([
+      api.get(`/tests/${testId}/questions?section=reading`),
+      loadAttemptProgress(attemptId),
+    ])
+      .then(([testResponse, savedAttempt]) => {
+        if (savedAttempt.status === 'completed' || savedAttempt.progress.current_section !== 'reading') {
+          navigate(attemptRoute({ ...savedAttempt, attempt_id: Number(attemptId) }), { replace: true });
+          return;
+        }
+        const saved = savedAttempt.progress;
+        setTestNumber(Number(testResponse.data.test.test_number));
+        setAnswers(saved.reading_answers || {});
+        setCurrentPassage(Math.max(1, Math.min(3, Number(saved.current_part) || 1)));
+        setTimeLeft(Number.isFinite(saved.reading_time_left) ? saved.reading_time_left : READING_SECONDS);
+        setStage('testing');
+      })
       .catch(() => setLoadError('Could not load the Reading test.'));
-  }, [testId]);
+  }, [attemptId, navigate, testId]);
 
   const finishReading = useCallback(async () => {
     if (finishedRef.current) return;
@@ -54,6 +78,7 @@ export default function ReadingTest() {
   }, [attemptId]);
 
   useEffect(() => {
+    if (stage !== 'testing') return undefined;
     timerRef.current = setInterval(() => {
       setTimeLeft((prev) => {
         if (prev <= 1) {
@@ -66,10 +91,53 @@ export default function ReadingTest() {
     }, 1000);
     return () => clearInterval(timerRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [stage]);
 
-  function handleTransitionToWriting() {
-    navigate(`/test/${testId}/attempt/${attemptId}/writing`);
+  useEffect(() => {
+    if (stage !== 'testing') return undefined;
+    const persist = () => {
+      // Finish Reading backendda current_section'ni writing qiladi. Shu paytdan
+      // keyin kechikib kelgan autosave uni yana readingga qaytarmasligi kerak.
+      if (finishedRef.current) return;
+      saveAttemptProgress(attemptId, {
+        current_section: 'reading',
+        current_part: currentPassageRef.current,
+        reading_answers: answersRef.current,
+        reading_time_left: timeLeftRef.current,
+      }).catch(() => {});
+    };
+    const interval = window.setInterval(persist, 1500);
+    const saveWhenHidden = () => { if (document.visibilityState === 'hidden') persist(); };
+    document.addEventListener('visibilitychange', saveWhenHidden);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', saveWhenHidden);
+      if (!finishedRef.current) persist();
+    };
+  }, [attemptId, stage]);
+
+  useEffect(() => {
+    if (stage !== 'testing') return undefined;
+    const timeout = window.setTimeout(() => {
+      if (finishedRef.current) return;
+      saveAttemptProgress(attemptId, {
+        current_section: 'reading',
+        current_part: currentPassage,
+        reading_answers: answers,
+        reading_time_left: timeLeftRef.current,
+      }).catch(() => {});
+    }, 300);
+    return () => window.clearTimeout(timeout);
+  }, [answers, attemptId, currentPassage, stage]);
+
+  async function handleTransitionToWriting() {
+    // Backend allaqachon writingga o'tkazadi; bu PATCH esa eski/kechikkan
+    // autosave so'rovi bo'lsa ham yo'nalishni yakuniy marta mustahkamlaydi.
+    await saveAttemptProgress(attemptId, {
+      current_section: 'writing',
+      current_part: 1,
+    }).catch(() => {});
+    navigate(`/test/${testId}/attempt/${attemptId}/writing`, { replace: true });
   }
 
   function formatTime(sec) {
@@ -135,7 +203,7 @@ export default function ReadingTest() {
     );
   }
 
-  if (!testNumber) {
+  if (stage === 'loading' || !testNumber) {
     return <div className="loading-screen"><div className="brand-title">Preparing Reading...</div>{loadError && <div className="error-text">{loadError}</div>}</div>;
   }
 
@@ -145,7 +213,7 @@ export default function ReadingTest() {
         <div className="top-bar-left">
           <div className="logo-dot" />
           <div>
-            <div className="top-bar-title">READING · Mock {testNumber}</div>
+            <div className="top-bar-title">READING · Cambridge 17 Mock {testNumber}</div>
             <div className="top-bar-sub">Passage {currentPassage} / 3</div>
           </div>
         </div>
@@ -157,9 +225,17 @@ export default function ReadingTest() {
         </div>
       </div>
 
-      <div className="reading-body">
+      <TextAnnotator
+        key={`reading-annotations-${currentPassage}`}
+        className="reading-body"
+        storageKey={`ielts_annotations_${attemptId}_reading_${currentPassage}`}
+      >
         <div className="passage-panel" ref={passagePanelRef}>
-          {testNumber === 2 ? (
+          {testNumber === 4 ? (
+            <>{currentPassage === 1 && <Mock4ReadingPassage1 />}{currentPassage === 2 && <Mock4ReadingPassage2 />}{currentPassage === 3 && <Mock4ReadingPassage3 />}</>
+          ) : testNumber === 3 ? (
+            <>{currentPassage === 1 && <Mock3ReadingPassage1 />}{currentPassage === 2 && <Mock3ReadingPassage2 />}{currentPassage === 3 && <Mock3ReadingPassage3 />}</>
+          ) : testNumber === 2 ? (
             <>{currentPassage === 1 && <Mock2ReadingPassage1 />}{currentPassage === 2 && <Mock2ReadingPassage2 />}{currentPassage === 3 && <Mock2ReadingPassage3 />}</>
           ) : (
             <>{currentPassage === 1 && <ReadingPassage1 />}{currentPassage === 2 && <ReadingPassage2 />}{currentPassage === 3 && <ReadingPassage3 />}</>
@@ -167,7 +243,11 @@ export default function ReadingTest() {
         </div>
 
         <div className="questions-panel" ref={questionsPanelRef}>
-          {currentPassage === 1 && (testNumber === 2 ? (
+          {currentPassage === 1 && (testNumber === 4 ? (
+            <Mock4ReadingPart1 answers={answers} onNoteChange={handleNoteChange} onTfngChange={handleTfngChange} />
+          ) : testNumber === 3 ? (
+            <Mock3ReadingPart1 answers={answers} onNoteChange={handleNoteChange} onTfngChange={handleTfngChange} />
+          ) : testNumber === 2 ? (
             <Mock2ReadingPart1 answers={answers} onNoteChange={handleNoteChange} onTfngChange={handleTfngChange} />
           ) : (
             <ReadingPart1
@@ -176,7 +256,11 @@ export default function ReadingTest() {
               onTfngChange={handleTfngChange}
             />
           ))}
-          {currentPassage === 2 && (testNumber === 2 ? (
+          {currentPassage === 2 && (testNumber === 4 ? (
+            <Mock4ReadingPart2 answers={answers} onNoteChange={handleNoteChange} onMatchChange={handleMatchChange} onMultiChange={handleMultiChange} />
+          ) : testNumber === 3 ? (
+            <Mock3ReadingPart2 answers={answers} onNoteChange={handleNoteChange} onMatchChange={handleMatchChange} onMultiChange={handleMultiChange} />
+          ) : testNumber === 2 ? (
             <Mock2ReadingPart2 answers={answers} onNoteChange={handleNoteChange} onMatchChange={handleMatchChange} />
           ) : (
             <ReadingPart2
@@ -186,7 +270,11 @@ export default function ReadingTest() {
               onMultiChange={handleMultiChange}
             />
           ))}
-          {currentPassage === 3 && (testNumber === 2 ? (
+          {currentPassage === 3 && (testNumber === 4 ? (
+            <Mock4ReadingPart3 answers={answers} onNoteChange={handleNoteChange} onMatchChange={handleMatchChange} onTfngChange={handleTfngChange} />
+          ) : testNumber === 3 ? (
+            <Mock3ReadingPart3 answers={answers} onMatchChange={handleMatchChange} onTfngChange={handleTfngChange} onSingleChange={handleSingleChange} />
+          ) : testNumber === 2 ? (
             <Mock2ReadingPart3 answers={answers} onMatchChange={handleMatchChange} onTfngChange={handleTfngChange} onSingleChange={handleSingleChange} />
           ) : (
             <ReadingPart3
@@ -197,7 +285,7 @@ export default function ReadingTest() {
             />
           ))}
         </div>
-      </div>
+      </TextAnnotator>
 
       {submitError && (
         <div style={{ position: 'fixed', bottom: 80, left: 0, right: 0, textAlign: 'center', color: 'var(--danger)', fontSize: 13, fontWeight: 600 }}>
