@@ -105,9 +105,9 @@ export default function AdminDashboard() {
   }
 
   const completedCount = attempts.filter((a) => a.status === 'completed').length;
-  const avgBand = completedCount > 0
-    ? (attempts.filter((a) => a.status === 'completed' && a.overall_band != null)
-        .reduce((sum, a) => sum + (a.overall_band || 0), 0) / completedCount).toFixed(1)
+  const scoredCompleted = attempts.filter((a) => a.status === 'completed' && a.overall_band != null);
+  const avgBand = scoredCompleted.length > 0
+    ? (scoredCompleted.reduce((sum, a) => sum + Number(a.overall_band), 0) / scoredCompleted.length).toFixed(1)
     : '—';
 
   return (

@@ -53,7 +53,7 @@ export default function AdminLogin() {
       </form>
 
       <div className="warn-note">
-        Default login: <b>admin</b> / password: <b>admin123</b>
+        Use the administrator credentials configured for this deployment.
       </div>
     </div>
   );

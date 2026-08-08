@@ -495,3 +495,20 @@
   text-align: center;
 }
 .landing-note b{ color: var(--warn); }
+
+.recovery-notice { text-align: center; }
+.recovery-code-display {
+  width: 100%;
+  border: 1px solid rgba(15, 23, 42, .14);
+  border-radius: 14px;
+  background: #f8fafc;
+  color: #0f172a;
+  padding: 16px 12px;
+  margin: 12px 0 10px;
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: .16em;
+  cursor: pointer;
+}
+.recovery-copy-btn { margin-bottom: 10px; }
+.recovery-begin-btn { width: 100%; margin-top: 2px; }

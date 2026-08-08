@@ -2,13 +2,8 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useLocation, useParams } from 'react-router-dom';
 import api from '../api/client';
 import '../styles/result.css';
-import { exitExamFullscreen } from '../components/ExamLockdown';
 
 export default function Result() {
-  useEffect(() => {
-    sessionStorage.removeItem('exam_lock_active');
-    exitExamFullscreen();
-  }, []);
   const navigate = useNavigate();
   const location = useLocation();
   const { attemptId } = useParams();
@@ -184,6 +179,7 @@ export default function Result() {
       )}
 
       {statusError && <div className="error-text" style={{ marginBottom: 12 }}>{statusError}</div>}
+      <div className="result-answer-privacy">Answer review and the correct-answer key are not shown to candidates.</div>
       <button className="secondary-btn" onClick={() => navigate('/')}>Back to home</button>
     </div>
   );

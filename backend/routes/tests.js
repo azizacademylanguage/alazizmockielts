@@ -1,6 +1,7 @@
 const express = require('express');
 const { pool } = require('../db/database');
 const { requireAdminAuth } = require('../middleware/auth');
+const { getWritingPrompts } = require('../db/writingGrader');
 
 const router = express.Router();
 
@@ -53,6 +54,19 @@ router.patch('/admin/:id/active', requireAdminAuth, async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Could not update the mock test.' });
+  }
+});
+
+// One source of truth for Writing prompts: the same text is shown to students and sent to AI.
+router.get('/:id/writing-prompts', async (req, res) => {
+  try {
+    const { rows } = await pool.query('SELECT id, title, test_number, is_active FROM tests WHERE id = $1', [req.params.id]);
+    const test = rows[0];
+    if (!test) return res.status(404).json({ error: 'Test not found.' });
+    res.json({ test, prompts: getWritingPrompts(test.test_number) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Could not load Writing prompts.' });
   }
 });
 

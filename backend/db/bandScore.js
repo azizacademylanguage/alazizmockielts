@@ -1,43 +1,40 @@
-// IELTS Listening/Reading uchun to'g'ri javoblar sonini band score'ga aylantiruvchi rasmiy jadval
-// (Cambridge IELTS materiallarida keng qo'llaniladigan standart converter)
 function correctToBand(correctCount) {
   const table = [
-    { min: 39, band: 9.0 },
-    { min: 37, band: 8.5 },
-    { min: 35, band: 8.0 },
-    { min: 32, band: 7.5 },
-    { min: 30, band: 7.0 },
-    { min: 26, band: 6.5 },
-    { min: 23, band: 6.0 },
-    { min: 18, band: 5.5 },
-    { min: 16, band: 5.0 },
-    { min: 13, band: 4.5 },
-    { min: 10, band: 4.0 },
-    { min: 7,  band: 3.5 },
-    { min: 5,  band: 3.0 },
-    { min: 3,  band: 2.5 },
-    { min: 0,  band: 2.0 },
+    { min: 39, band: 9.0 }, { min: 37, band: 8.5 }, { min: 35, band: 8.0 },
+    { min: 32, band: 7.5 }, { min: 30, band: 7.0 }, { min: 26, band: 6.5 },
+    { min: 23, band: 6.0 }, { min: 18, band: 5.5 }, { min: 16, band: 5.0 },
+    { min: 13, band: 4.5 }, { min: 10, band: 4.0 }, { min: 7, band: 3.5 },
+    { min: 5, band: 3.0 }, { min: 3, band: 2.5 }, { min: 0, band: 2.0 },
   ];
-  for (const row of table) {
-    if (correctCount >= row.min) return row.band;
-  }
+  for (const row of table) if (correctCount >= row.min) return row.band;
   return 0;
 }
 
-// Rounds to the nearest 0.5, using IELTS's "round .25 up, round .75 up" convention
 function roundToHalfBand(value) {
-  return Math.round(value * 2) / 2;
+  return Math.round(Number(value) * 2) / 2;
 }
 
-// Overall band = average of Listening, Reading, Writing, and Speaking (once entered), rounded to nearest 0.5
+function normalizeBand(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+  return Math.max(0, Math.min(9, roundToHalfBand(number)));
+}
+
+function calculateWritingBand(task1Band, task2Band) {
+  const t1 = normalizeBand(task1Band);
+  const t2 = normalizeBand(task2Band);
+  if (t1 == null || t2 == null) return null;
+  return roundToHalfBand((t1 + (t2 * 2)) / 3);
+}
+
+// IELTS Overall is only meaningful once all four skills are available.
 function calculateOverallBand({ listeningBand, readingBand, writingBand, speakingBand }) {
-  const scores = [listeningBand, readingBand, writingBand, speakingBand].filter((v) => typeof v === 'number' && !isNaN(v));
-  if (scores.length === 0) return null;
-  const avg = scores.reduce((sum, v) => sum + v, 0) / scores.length;
-  return roundToHalfBand(avg);
+  const scores = [listeningBand, readingBand, writingBand, speakingBand].map(normalizeBand);
+  if (scores.some((value) => value == null)) return null;
+  return roundToHalfBand(scores.reduce((sum, value) => sum + value, 0) / 4);
 }
 
-// Approximate CEFR level for a given overall IELTS band (commonly used mapping)
 function bandToCEFR(band) {
   if (band == null) return null;
   if (band >= 8.5) return 'C2';
@@ -48,4 +45,4 @@ function bandToCEFR(band) {
   return 'A1';
 }
 
-module.exports = { correctToBand, roundToHalfBand, calculateOverallBand, bandToCEFR };
+module.exports = { correctToBand, roundToHalfBand, normalizeBand, calculateWritingBand, calculateOverallBand, bandToCEFR };

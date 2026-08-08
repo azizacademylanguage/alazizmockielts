@@ -12,7 +12,6 @@ import AdminStats from './pages/AdminStats';
 import AdminTests from './pages/AdminTests';
 import VerifyCertificate from './pages/VerifyCertificate';
 import PageTransition from './components/PageTransition';
-import ExamLockdown from './components/ExamLockdown';
 
 function AnimatedRoutes() {
   const location = useLocation();
@@ -37,7 +36,6 @@ function AnimatedRoutes() {
 function App() {
   return (
     <BrowserRouter>
-      <ExamLockdown />
       <AnimatedRoutes />
     </BrowserRouter>
   );

@@ -10,7 +10,9 @@ import { Mock2Part1, Mock2Part2, Mock2Part3, Mock2Part4 } from '../components/mo
 import { Mock3Part1, Mock3Part2, Mock3Part3, Mock3Part4 } from '../components/mock3/Mock3Listening';
 import { Mock4Part1, Mock4Part2, Mock4Part3, Mock4Part4 } from '../components/mock4/Mock4Listening';
 import TransitionScreen from '../components/TransitionScreen';
-import TextAnnotator from '../components/TextAnnotator';
+import ExamFullscreenButton from '../components/ExamFullscreenButton';
+import ExamLockOverlay from '../components/ExamLockOverlay';
+import { useExamLockdown } from '../api/examLockdown';
 import '../styles/test.css';
 
 const LISTENING_SECONDS = 35 * 60;
@@ -18,6 +20,7 @@ const LISTENING_SECONDS = 35 * 60;
 export default function ListeningTest() {
   const { testId, attemptId } = useParams();
   const navigate = useNavigate();
+  const { needsFullscreen, restoreFullscreen } = useExamLockdown(true);
 
   const [stage, setStage] = useState('loading'); // loading -> testing -> transition
   const [currentPart, setCurrentPart] = useState(1);
@@ -27,6 +30,7 @@ export default function ListeningTest() {
   const [audioPath, setAudioPath] = useState('');
   const [savedAudioPosition, setSavedAudioPosition] = useState(0);
   const [audioNeedsStart, setAudioNeedsStart] = useState(false);
+  const [audioReadyToRun, setAudioReadyToRun] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [testNumber, setTestNumber] = useState(null);
@@ -85,9 +89,7 @@ export default function ListeningTest() {
       setTestNumber(Number(testResponse.data.test.test_number));
       setAnswers(saved.listening_answers || {});
       setCurrentPart(Number(saved.current_part) || 1);
-      setTimeLeft(Number.isFinite(saved.listening_time_left)
-        ? Math.min(saved.listening_time_left, LISTENING_SECONDS)
-        : LISTENING_SECONDS);
+      setTimeLeft(Number.isFinite(saved.listening_time_left) ? saved.listening_time_left : LISTENING_SECONDS);
       setAudioPath(loadedAudioPath || '');
       setSavedAudioPosition(Math.max(0, Number(saved.audio_position) || 0));
       setStage('testing');
@@ -114,6 +116,7 @@ export default function ListeningTest() {
     const markPlaying = () => {
       if (disposed) return;
       setAudioNeedsStart(false);
+      setAudioReadyToRun(true);
       setAudioStatus(savedAudioPosition > 0
         ? 'Listening restored — audio continues from the saved position.'
         : 'Audio is playing... Listen carefully.');
@@ -140,6 +143,7 @@ export default function ListeningTest() {
     };
     const handleEnded = () => {
       setAudioNeedsStart(false);
+      setAudioReadyToRun(true);
       setAudioStatus('Audio has finished. Review your answers.');
     };
     const handleError = () => {
@@ -163,7 +167,7 @@ export default function ListeningTest() {
   }, [audioPath, savedAudioPosition, stage]);
 
   useEffect(() => {
-    if (stage !== 'testing') return undefined;
+    if (stage !== 'testing' || !audioReadyToRun) return undefined;
     timerRef.current = window.setInterval(() => {
       setTimeLeft((previous) => {
         if (previous <= 1) {
@@ -175,7 +179,7 @@ export default function ListeningTest() {
       });
     }, 1000);
     return () => window.clearInterval(timerRef.current);
-  }, [finishListening, stage]);
+  }, [audioReadyToRun, finishListening, stage]);
 
   useEffect(() => {
     if (stage !== 'testing') return undefined;
@@ -245,6 +249,7 @@ export default function ListeningTest() {
     try {
       await audioEl.play();
       setAudioNeedsStart(false);
+      setAudioReadyToRun(true);
       setAudioStatus(savedAudioPosition > 0
         ? 'Listening restored — audio continues from the saved position.'
         : 'Audio is playing... Listen carefully.');
@@ -307,6 +312,7 @@ export default function ListeningTest() {
 
   return (
     <div className="test-screen" ref={testTopRef}>
+      <ExamLockOverlay visible={needsFullscreen} onRestore={restoreFullscreen} />
       <audio ref={audioRef} preload="auto" playsInline style={{ display: 'none' }} />
 
       <div className="top-bar">
@@ -317,19 +323,15 @@ export default function ListeningTest() {
             <div className="top-bar-sub">Part {currentPart} / 4</div>
           </div>
         </div>
-        <div className={`timer-box ${timeLeft <= 300 ? 'low-time' : ''}`}>
+        <div className="top-bar-actions"><ExamFullscreenButton /><div className={`timer-box ${timeLeft <= 300 ? 'low-time' : ''}`}>
           <div>
             <div className="timer-label">Time remaining</div>
             <div className="timer-value">{formatTime(timeLeft)}</div>
           </div>
-        </div>
+        </div></div>
       </div>
 
-      <TextAnnotator
-        key={`listening-annotations-${currentPart}`}
-        className="test-body"
-        storageKey={`ielts_annotations_${attemptId}_listening_${currentPart}`}
-      >
+      <div className="test-body">
         <div className="audio-status">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
@@ -373,7 +375,7 @@ export default function ListeningTest() {
           </>
         )}
         </div>
-      </TextAnnotator>
+      </div>
 
       <div className="bottom-nav">
         {[1, 2, 3, 4].map((n) => (

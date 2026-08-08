@@ -140,3 +140,5 @@
 .certificate-btn:disabled,.refresh-certificate-btn:disabled{opacity:.45;cursor:not-allowed}
 .refresh-certificate-btn{margin-top:13px;background:#8a5b14}
 @media(max-width:720px){.result-score{gap:14px;padding:20px}.score-divider{display:none}.score-value{font-size:27px}.certificate-ready-box{grid-template-columns:auto 1fr}.certificate-ready-box .certificate-btn{grid-column:1/-1;width:100%}.result-code-form{flex-direction:column}.result-code-form .certificate-btn{width:100%}}
+
+.result-answer-privacy{margin:0 auto 14px;max-width:620px;font-size:12px;color:var(--text-dim);text-align:center;}

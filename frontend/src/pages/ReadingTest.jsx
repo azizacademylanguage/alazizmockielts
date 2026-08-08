@@ -15,7 +15,10 @@ import { Mock3ReadingPart1, Mock3ReadingPart2, Mock3ReadingPart3 } from '../comp
 import { Mock4ReadingPassage1, Mock4ReadingPassage2, Mock4ReadingPassage3 } from '../components/mock4/Mock4ReadingPassages';
 import { Mock4ReadingPart1, Mock4ReadingPart2, Mock4ReadingPart3 } from '../components/mock4/Mock4ReadingQuestions';
 import TransitionScreen from '../components/TransitionScreen';
-import TextAnnotator from '../components/TextAnnotator';
+import ExamFullscreenButton from '../components/ExamFullscreenButton';
+import ExamLockOverlay from '../components/ExamLockOverlay';
+import { useExamLockdown } from '../api/examLockdown';
+import TextAnnotationToolbar from '../components/TextAnnotationToolbar';
 import '../styles/test.css';
 import '../styles/reading.css';
 
@@ -24,6 +27,7 @@ const READING_SECONDS = 60 * 60;
 export default function ReadingTest() {
   const { testId, attemptId } = useParams();
   const navigate = useNavigate();
+  const { needsFullscreen, restoreFullscreen } = useExamLockdown(true);
 
   const [stage, setStage] = useState('loading'); // loading -> testing -> transition
   const [currentPassage, setCurrentPassage] = useState(1);
@@ -209,6 +213,7 @@ export default function ReadingTest() {
 
   return (
     <div className="reading-screen">
+      <ExamLockOverlay visible={needsFullscreen} onRestore={restoreFullscreen} />
       <div className="top-bar">
         <div className="top-bar-left">
           <div className="logo-dot" />
@@ -217,19 +222,16 @@ export default function ReadingTest() {
             <div className="top-bar-sub">Passage {currentPassage} / 3</div>
           </div>
         </div>
-        <div className={`timer-box ${timeLeft <= 300 ? 'low-time' : ''}`}>
+        <div className="top-bar-actions"><ExamFullscreenButton /><div className={`timer-box ${timeLeft <= 300 ? 'low-time' : ''}`}>
           <div>
             <div className="timer-label">Time remaining</div>
             <div className="timer-value">{formatTime(timeLeft)}</div>
           </div>
-        </div>
+        </div></div>
       </div>
 
-      <TextAnnotator
-        key={`reading-annotations-${currentPassage}`}
-        className="reading-body"
-        storageKey={`ielts_annotations_${attemptId}_reading_${currentPassage}`}
-      >
+      <TextAnnotationToolbar containerRef={passagePanelRef} storageKey={`ielts_annotations_${attemptId}_${testNumber}_${currentPassage}`} />
+      <div className="reading-body">
         <div className="passage-panel" ref={passagePanelRef}>
           {testNumber === 4 ? (
             <>{currentPassage === 1 && <Mock4ReadingPassage1 />}{currentPassage === 2 && <Mock4ReadingPassage2 />}{currentPassage === 3 && <Mock4ReadingPassage3 />}</>
@@ -285,7 +287,7 @@ export default function ReadingTest() {
             />
           ))}
         </div>
-      </TextAnnotator>
+      </div>
 
       {submitError && (
         <div style={{ position: 'fixed', bottom: 80, left: 0, right: 0, textAlign: 'center', color: 'var(--danger)', fontSize: 13, fontWeight: 600 }}>

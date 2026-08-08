@@ -38,7 +38,7 @@ export default function ResumeCodeModal({ open, onClose, onSubmit, loading, erro
           </svg>
         </div>
         <h2 id="resume-title">Continue your mock test</h2>
-        <p>Enter the six-digit code given by the administrator. Your saved answers, timer and Listening audio position will be restored.</p>
+        <p>Enter the six-digit code shown when the test started (or provided by the administrator). Your saved answers, timer and Listening audio position will be restored.</p>
 
         <label className="resume-code-label" htmlFor="resume-code">Recovery code</label>
         <input

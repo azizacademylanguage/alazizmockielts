@@ -2,7 +2,8 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
-const { ensureSchema } = require('./db/database');
+const { ensureSchema, usePostgres } = require('./db/database');
+const { validateBuiltInTests } = require('./db/integrityCheck');
 
 const testsRouter = require('./routes/tests');
 const attemptsRouter = require('./routes/attempts');
@@ -17,6 +18,13 @@ const allowedOrigin = process.env.FRONTEND_URL;
 app.use(cors(allowedOrigin ? { origin: allowedOrigin } : {}));
 
 app.use(express.json({ limit: '5mb' }));
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  if (req.path.includes('/attempts/') || req.path.includes('/admin/')) res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 
 // serve audio and other static files from /uploads
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
@@ -36,9 +44,10 @@ app.use((err, req, res, next) => {
 });
 
 ensureSchema()
+  .then(validateBuiltInTests)
   .then(() => {
     app.listen(PORT, () => {
-      console.log(`Backend running at http://localhost:${PORT}`);
+      console.log(`Backend running at http://localhost:${PORT} (${usePostgres ? 'PostgreSQL' : 'SQLite'})`);
     });
   })
   .catch((err) => {

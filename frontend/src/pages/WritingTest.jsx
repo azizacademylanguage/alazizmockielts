@@ -2,10 +2,13 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../api/client';
 import { attemptRoute, loadAttemptProgress, saveAttemptProgress } from '../api/attemptProgress';
+import ExamFullscreenButton from '../components/ExamFullscreenButton';
+import ExamLockOverlay from '../components/ExamLockOverlay';
+import { useExamLockdown } from '../api/examLockdown';
+import TextAnnotationToolbar from '../components/TextAnnotationToolbar';
 import '../styles/test.css';
 import '../styles/reading.css';
 import '../styles/writing.css';
-import TextAnnotator from '../components/TextAnnotator';
 
 const WRITING_SECONDS = 60 * 60;
 
@@ -18,6 +21,7 @@ function countWords(text) {
 export default function WritingTest() {
   const { testId, attemptId } = useParams();
   const navigate = useNavigate();
+  const { needsFullscreen, restoreFullscreen } = useExamLockdown(true);
 
   const [currentTask, setCurrentTask] = useState(1);
   const [task1Text, setTask1Text] = useState('');
@@ -27,6 +31,8 @@ export default function WritingTest() {
   const [submitError, setSubmitError] = useState('');
   const [testNumber, setTestNumber] = useState(null);
   const [ready, setReady] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [writingPrompts, setWritingPrompts] = useState({ task1: '', task2: '' });
 
   const timerRef = useRef(null);
   const finishedRef = useRef(false);
@@ -42,7 +48,7 @@ export default function WritingTest() {
 
   useEffect(() => {
     Promise.all([
-      api.get(`/tests/${testId}/questions?section=reading`),
+      api.get(`/tests/${testId}/writing-prompts`),
       loadAttemptProgress(attemptId),
     ])
       .then(([testResponse, savedAttempt]) => {
@@ -52,13 +58,17 @@ export default function WritingTest() {
         }
         const saved = savedAttempt.progress;
         setTestNumber(Number(testResponse.data.test.test_number));
+        setWritingPrompts(testResponse.data.prompts || { task1: '', task2: '' });
         setTask1Text(saved.writing_task1_text || '');
         setTask2Text(saved.writing_task2_text || '');
         setCurrentTask(Math.max(1, Math.min(2, Number(saved.current_part) || 1)));
         setTimeLeft(Number.isFinite(saved.writing_time_left) ? saved.writing_time_left : WRITING_SECONDS);
         setReady(true);
       })
-      .catch(() => setTestNumber(1));
+      .catch((error) => {
+        setLoadError(error.response?.data?.error || 'Could not load the Writing test. Continue with your recovery code or check the backend connection.');
+        setReady(false);
+      });
   }, [attemptId, navigate, testId]);
 
   const finishWriting = useCallback(async () => {
@@ -160,11 +170,17 @@ export default function WritingTest() {
   const task2Words = countWords(task2Text);
 
   if (!ready || !testNumber) {
-    return <div className="loading-screen"><div className="brand-title">Preparing Writing...</div></div>;
+    return (
+      <div className="loading-screen">
+        <div className="brand-title">{loadError ? 'Writing could not be loaded' : 'Preparing Writing...'}</div>
+        {loadError && <><div className="error-text">{loadError}</div><button className="start-btn" onClick={() => window.location.reload()}>Retry</button></>}
+      </div>
+    );
   }
 
   return (
     <div className="writing-screen">
+      <ExamLockOverlay visible={needsFullscreen} onRestore={restoreFullscreen} />
       <div className="top-bar">
         <div className="top-bar-left">
           <div className="logo-dot" />
@@ -173,27 +189,23 @@ export default function WritingTest() {
             <div className="top-bar-sub">Task {currentTask} / 2</div>
           </div>
         </div>
-        <div className={`timer-box ${timeLeft <= 300 ? 'low-time' : ''}`}>
+        <div className="top-bar-actions"><ExamFullscreenButton /><div className={`timer-box ${timeLeft <= 300 ? 'low-time' : ''}`}>
           <div>
             <div className="timer-label">Time remaining</div>
             <div className="timer-value">{formatTime(timeLeft)}</div>
           </div>
-        </div>
+        </div></div>
       </div>
 
-      <TextAnnotator
-        key={`writing-annotations-${currentTask}`}
-        className="writing-body"
-        storageKey={`ielts_annotations_${attemptId}_writing_${currentTask}`}
-      >
+      <TextAnnotationToolbar containerRef={promptPanelRef} storageKey={`ielts_writing_annotations_${attemptId}_${testNumber}_${currentTask}`} />
+      <div className="writing-body">
         <div className="prompt-panel" ref={promptPanelRef}>
           {currentTask === 1 ? (testNumber === 4 ? (
             <>
               <div className="passage-tag">WRITING TASK 1</div>
               <div className="passage-instruction">You should spend about 20 minutes on this task.</div>
               <div className="task-prompt-box mock4-writing-prompt">
-                <p><b><em>The graph below shows the number of shops that closed and the number of new shops that opened in one country between 2011 and 2018.</em></b></p>
-                <p><b><em>Summarise the information by selecting and reporting the main features, and make comparisons where relevant.</em></b></p>
+                <p><b><em>{writingPrompts.task1}</em></b></p>
               </div>
               <div className="passage-instruction">Write at least 150 words.</div>
               <div className="task-image-wrap mock4-writing-chart">
@@ -205,8 +217,7 @@ export default function WritingTest() {
               <div className="passage-tag">WRITING TASK 1</div>
               <div className="passage-instruction">You should spend about 20 minutes on this task.</div>
               <div className="task-prompt-box mock3-writing-prompt">
-                <p><b><em>The chart below gives information about how families in one country spent their weekly income in 1968 and in 2018.</em></b></p>
-                <p><b><em>Summarise the information by selecting and reporting the main features, and make comparisons where relevant.</em></b></p>
+                <p><b><em>{writingPrompts.task1}</em></b></p>
               </div>
               <div className="passage-instruction">Write at least 150 words.</div>
               <div className="task-image-wrap mock3-writing-chart">
@@ -225,8 +236,7 @@ export default function WritingTest() {
               <div className="passage-tag">WRITING TASK 1</div>
               <div className="passage-instruction">You should spend about 20 minutes on this task.</div>
               <div className="task-prompt-box">
-                <p>The maps below show an industrial area in the town of Norbiton, and planned future development of the site.</p>
-                <p>Summarise the information by selecting and reporting the main features, and make comparisons where relevant.</p>
+                <p>{writingPrompts.task1}</p>
               </div>
               <div className="task-image-wrap">
                 <img src="/writing/task1-maps.png" alt="Norbiton industrial area now and planned future development maps" />
@@ -239,8 +249,7 @@ export default function WritingTest() {
               <div className="passage-instruction">You should spend about 40 minutes on this task.</div>
               <div className="passage-instruction mock4-writing-topic">Write about the following topic:</div>
               <div className="task-prompt-box mock4-writing-prompt">
-                <p><b><em>Nowadays, a growing number of people with health problems are trying alternative medicines and treatments instead of visiting their usual doctor.</em></b></p>
-                <p><b><em>Do you think this is a positive or a negative development?</em></b></p>
+                <p><b><em>{writingPrompts.task2}</em></b></p>
               </div>
               <div className="passage-instruction mock4-writing-reason">Give reasons for your answer and include any relevant examples from your own knowledge or experience.</div>
               <div className="passage-instruction">Write at least 250 words.</div>
@@ -251,8 +260,7 @@ export default function WritingTest() {
               <div className="passage-instruction">You should spend about 40 minutes on this task.</div>
               <div className="passage-instruction mock3-writing-topic">Write about the following topic:</div>
               <div className="task-prompt-box mock3-writing-prompt">
-                <p><b><em>Some people believe that professionals, such as doctors and engineers, should be required to work in the country where they did their training. Others believe they should be free to work in another country if they wish.</em></b></p>
-                <p><b><em>Discuss both these views and give your own opinion.</em></b></p>
+                <p><b><em>{writingPrompts.task2}</em></b></p>
               </div>
               <div className="passage-instruction mock3-writing-reason">Give reasons for your answer and include any relevant examples from your own knowledge or experience.</div>
               <div className="passage-instruction">Write at least 250 words.</div>
@@ -262,10 +270,7 @@ export default function WritingTest() {
               <div className="passage-tag">WRITING TASK 2</div>
               <div className="passage-instruction">You should spend about 40 minutes on this task.</div>
               <div className="task-prompt-box">
-                <p>Write about the following topic:</p>
-                <p><b><em>Some children spend hours every day on their smartphones.</em></b></p>
-                <p><b><em>Why is this the case? Do you think this is a positive or a negative development?</em></b></p>
-                <p style={{ fontWeight: 400 }}>Give reasons for your answer and include any relevant examples from your own knowledge or experience.</p>
+                <p><b><em>{writingPrompts.task2}</em></b></p>
               </div>
               <div className="passage-instruction" style={{ marginTop: 4 }}>Write at least 250 words.</div>
             </>
@@ -274,10 +279,7 @@ export default function WritingTest() {
               <div className="passage-tag">WRITING TASK 2</div>
               <div className="passage-instruction">You should spend about 40 minutes on this task.</div>
               <div className="task-prompt-box">
-                <p>Write about the following topic:</p>
-                <p>It is important for people to take risks, both in their professional lives and their personal lives.</p>
-                <p>Do you think the advantages of taking risks outweigh the disadvantages?</p>
-                <p style={{ fontWeight: 400, fontStyle: 'italic' }}>Give reasons for your answer and include any relevant examples from your own knowledge or experience.</p>
+                <p>{writingPrompts.task2}</p>
               </div>
               <div className="passage-instruction" style={{ marginTop: 4 }}>Write at least 250 words.</div>
             </>
@@ -319,7 +321,7 @@ export default function WritingTest() {
             </>
           )}
         </div>
-      </TextAnnotator>
+      </div>
 
       {submitError && (
         <div style={{ position: 'fixed', bottom: 80, left: 0, right: 0, textAlign: 'center', color: 'var(--danger)', fontSize: 13, fontWeight: 600 }}>

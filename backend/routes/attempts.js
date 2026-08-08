@@ -1,10 +1,14 @@
 const express = require('express');
-const { pool } = require('../db/database');
+const { pool, isProduction } = require('../db/database');
 const { correctToBand, calculateOverallBand, bandToCEFR } = require('../db/bandScore');
-const { requireAdminAuth } = require('../middleware/auth');
+const { requireAdminAuth, hashAttemptToken, tokenMatches } = require('../middleware/auth');
 const { gradeWriting } = require('../db/writingGrader');
 const { generateCertificatePdf } = require('../db/certificateGenerator');
 const crypto = require('crypto');
+
+const LISTENING_SECONDS = 35 * 60;
+const SECTION_MAX_SECONDS = { listening: LISTENING_SECONDS, reading: 60 * 60, writing: 60 * 60 };
+const resumeAttempts = new Map();
 
 const router = express.Router();
 
@@ -27,7 +31,7 @@ async function generateResumeCode() {
 }
 
 async function getProgress(attemptId) {
-  await pool.query('INSERT OR IGNORE INTO attempt_progress (attempt_id) VALUES ($1)', [attemptId]);
+  await pool.query('INSERT INTO attempt_progress (attempt_id) VALUES ($1) ON CONFLICT(attempt_id) DO NOTHING', [attemptId]);
   const { rows } = await pool.query('SELECT * FROM attempt_progress WHERE attempt_id = $1', [attemptId]);
   return rows[0];
 }
@@ -40,12 +44,45 @@ function formatProgress(progress) {
     reading_answers: parseStoredJson(progress.reading_answers),
     writing_task1_text: progress.writing_task1_text || '',
     writing_task2_text: progress.writing_task2_text || '',
-    listening_time_left: Number(progress.listening_time_left),
+    listening_time_left: Math.min(LISTENING_SECONDS, Number(progress.listening_time_left)),
     reading_time_left: Number(progress.reading_time_left),
     writing_time_left: Number(progress.writing_time_left),
     audio_position: Number(progress.audio_position) || 0,
     updated_at: progress.updated_at,
   };
+}
+
+
+function resumeRateLimited(req) {
+  const key = req.ip || req.socket?.remoteAddress || 'unknown';
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const previous = (resumeAttempts.get(key) || []).filter((stamp) => now - stamp < windowMs);
+  previous.push(now);
+  resumeAttempts.set(key, previous);
+  return previous.length > 15;
+}
+
+async function issueAttemptAccessToken(attemptId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  await pool.query('UPDATE attempts SET attempt_access_token_hash = $1 WHERE id = $2', [hashAttemptToken(token), attemptId]);
+  return token;
+}
+
+async function requireAttemptAccess(req, res, next) {
+  try {
+    const attempt = await getAttempt(req.params.id);
+    if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
+    const token = String(req.headers['x-attempt-token'] || '');
+    if (!tokenMatches(token, attempt.attempt_access_token_hash)) {
+      return res.status(401).json({ error: 'This test session is not authorized. Continue with your recovery code.' });
+    }
+    req.attempt = attempt;
+    next();
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Could not verify this test session.' });
+  }
 }
 
 async function ensureCertificateToken(attempt) {
@@ -64,7 +101,12 @@ async function ensureCertificateToken(attempt) {
 
 async function buildCertificate(attempt) {
   const certificateToken = await ensureCertificateToken(attempt);
-  const frontendUrl = String(process.env.PUBLIC_APP_URL || process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
+  const configuredPublicUrl = String(process.env.PUBLIC_APP_URL || process.env.FRONTEND_URL || '').trim();
+  if (isProduction && !configuredPublicUrl) {
+    throw new Error('PUBLIC_APP_URL (or FRONTEND_URL) must be configured before generating production certificates.');
+  }
+  const frontendUrl = (configuredPublicUrl || 'http://localhost:5173').replace(/\/$/, '');
+  if (!/^https?:\/\//i.test(frontendUrl)) throw new Error('PUBLIC_APP_URL must start with http:// or https://.');
   return generateCertificatePdf({
     studentName: attempt.full_name,
     firstName: attempt.first_name,
@@ -125,8 +167,9 @@ router.post('/start', async (req, res) => {
       [studentId, test_id, 'in_progress', resumeCode]
     );
     await getProgress(attemptRows[0].id);
+    const accessToken = await issueAttemptAccessToken(attemptRows[0].id);
 
-    res.json({ attempt_id: attemptRows[0].id, student_id: studentId, resume_code: resumeCode });
+    res.json({ attempt_id: attemptRows[0].id, student_id: studentId, resume_code: resumeCode, access_token: accessToken });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Could not start the attempt.' });
@@ -135,6 +178,7 @@ router.post('/start', async (req, res) => {
 
 // POST /api/attempts/resume -> recover an attempt with the six-digit code.
 router.post('/resume', async (req, res) => {
+  if (resumeRateLimited(req)) return res.status(429).json({ error: 'Too many recovery attempts. Please wait a few minutes and try again.' });
   const code = String(req.body.code || '').replace(/\D/g, '').slice(0, 6);
   if (code.length !== 6) return res.status(400).json({ error: 'Enter the complete 6-digit code.' });
 
@@ -151,7 +195,8 @@ router.post('/resume', async (req, res) => {
     const attempt = rows[0];
     if (!attempt) return res.status(404).json({ error: 'This recovery code was not found.' });
     const progress = await getProgress(attempt.attempt_id);
-    res.json({ ...attempt, progress: formatProgress(progress) });
+    const accessToken = await issueAttemptAccessToken(attempt.attempt_id);
+    res.json({ ...attempt, access_token: accessToken, progress: formatProgress(progress) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Could not restore this mock test.' });
@@ -159,16 +204,14 @@ router.post('/resume', async (req, res) => {
 });
 
 // GET/PATCH progress keeps unfinished answers and clocks paused while the browser is closed.
-router.get('/:id/progress', async (req, res) => {
+router.get('/:id/progress', requireAttemptAccess, async (req, res) => {
   try {
-    const attempt = await getAttempt(req.params.id);
-    if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
+    const attempt = req.attempt;
     const progress = await getProgress(attempt.id);
     res.json({
       attempt_id: attempt.id,
       test_id: attempt.test_id,
       status: attempt.status,
-      resume_code: attempt.resume_code,
       progress: formatProgress(progress),
     });
   } catch (err) {
@@ -177,10 +220,9 @@ router.get('/:id/progress', async (req, res) => {
   }
 });
 
-router.patch('/:id/progress', async (req, res) => {
+router.patch('/:id/progress', requireAttemptAccess, async (req, res) => {
   try {
-    const attempt = await getAttempt(req.params.id);
-    if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
+    const attempt = req.attempt;
     if (attempt.status === 'completed') return res.json({ success: true, completed: true });
 
     const current = await getProgress(attempt.id);
@@ -200,9 +242,9 @@ router.patch('/:id/progress', async (req, res) => {
       : Number.isFinite(requestedPart)
       ? Math.max(1, Math.min(maxPart, Math.floor(requestedPart)))
       : current.current_part;
-    const clampTime = (value, fallback, maximum = 3600) => {
+    const clampTime = (value, fallback, maxSeconds) => {
       const number = Number(value);
-      return Number.isFinite(number) ? Math.max(0, Math.min(maximum, Math.floor(number))) : Math.min(Number(fallback) || maximum, maximum);
+      return Number.isFinite(number) ? Math.max(0, Math.min(maxSeconds, Math.floor(number))) : fallback;
     };
     const audioPosition = Number(req.body.audio_position);
 
@@ -227,9 +269,9 @@ router.patch('/:id/progress', async (req, res) => {
         req.body.reading_answers !== undefined ? JSON.stringify(req.body.reading_answers || {}) : current.reading_answers,
         req.body.writing_task1_text !== undefined ? String(req.body.writing_task1_text || '') : current.writing_task1_text,
         req.body.writing_task2_text !== undefined ? String(req.body.writing_task2_text || '') : current.writing_task2_text,
-        clampTime(req.body.listening_time_left, current.listening_time_left, 2100),
-        clampTime(req.body.reading_time_left, current.reading_time_left),
-        clampTime(req.body.writing_time_left, current.writing_time_left),
+        clampTime(req.body.listening_time_left, current.listening_time_left, SECTION_MAX_SECONDS.listening),
+        clampTime(req.body.reading_time_left, current.reading_time_left, SECTION_MAX_SECONDS.reading),
+        clampTime(req.body.writing_time_left, current.writing_time_left, SECTION_MAX_SECONDS.writing),
         Number.isFinite(audioPosition) ? Math.max(0, audioPosition) : current.audio_position,
         attempt.id,
       ]
@@ -242,61 +284,90 @@ router.patch('/:id/progress', async (req, res) => {
   }
 });
 
-// Helper: grades a given section (listening/reading) and returns the correct count
+// Helper: grades a given section (listening/reading) and returns the correct count.
+// Multi-select pairs are handled as a group so choosing the same correct option twice cannot earn two marks.
 async function gradeSection(attemptId, testId, section, answers) {
   const { rows: questions } = await pool.query(
-    'SELECT * FROM questions WHERE test_id = $1 AND section = $2',
+    'SELECT * FROM questions WHERE test_id = $1 AND section = $2 ORDER BY question_number',
     [testId, section]
   );
 
-  let correctCount = 0;
+  const records = questions.map((q) => ({
+    q,
+    studentAns: answers[q.question_number] ?? answers[String(q.question_number)] ?? null,
+    isCorrect: 0,
+  }));
 
-  for (const q of questions) {
-    const studentAns = answers[q.question_number] ?? answers[String(q.question_number)] ?? null;
-    let isCorrect = 0;
+  const normalize = (value) => String(value ?? '').trim().toLowerCase();
 
-    if (studentAns != null && q.correct_answer && q.correct_answer !== 'TBD') {
-      if (q.question_type === 'mcq_multi') {
-        try {
-          const correctArr = JSON.parse(q.correct_answer);
-          if (Array.isArray(studentAns)) {
-            const studentArr = studentAns.map((value) => String(value).trim().toLowerCase());
-            const normalizedCorrect = correctArr.map((value) => String(value).trim().toLowerCase());
-            const setsMatch = normalizedCorrect.length === studentArr.length &&
-              normalizedCorrect.every((value) => studentArr.includes(value));
-            isCorrect = setsMatch ? 1 : 0;
-          } else {
-            const normalizedStudent = String(studentAns).trim().toLowerCase();
-            isCorrect = correctArr.some((value) => String(value).trim().toLowerCase() === normalizedStudent) ? 1 : 0;
-          }
-        } catch (e) {
-          isCorrect = 0;
-        }
-      } else {
-        const normalizedStudent = String(studentAns).trim().toLowerCase();
-        try {
-          const acceptedAnswers = JSON.parse(q.correct_answer);
-          isCorrect = Array.isArray(acceptedAnswers) && acceptedAnswers.some(
-            (value) => String(value).trim().toLowerCase() === normalizedStudent
-          ) ? 1 : 0;
-        } catch (e) {
-          const normalizedCorrect = String(q.correct_answer).trim().toLowerCase();
-          isCorrect = normalizedCorrect === normalizedStudent ? 1 : 0;
-        }
-      }
+  // Normal single-answer questions.
+  for (const record of records.filter((item) => item.q.question_type !== 'mcq_multi')) {
+    const { q, studentAns } = record;
+    if (studentAns == null || !q.correct_answer || String(q.correct_answer).toUpperCase() === 'TBD') continue;
+    const normalizedStudent = normalize(studentAns);
+    try {
+      const acceptedAnswers = JSON.parse(q.correct_answer);
+      record.isCorrect = Array.isArray(acceptedAnswers) && acceptedAnswers.some((value) => normalize(value) === normalizedStudent) ? 1 : 0;
+    } catch {
+      record.isCorrect = normalize(q.correct_answer) === normalizedStudent ? 1 : 0;
     }
+  }
 
+  // Group consecutive multi-select questions by the shared answer set. Some mocks label them
+  // "(1 of 2)", while others use "first answer / second answer", so text alone is not reliable.
+  const multiGroups = [];
+  let currentMultiGroup = [];
+  let currentAnswerKey = null;
+  let currentMaxSize = 1;
+  let lastMultiNumber = null;
+  for (const record of records.filter((item) => item.q.question_type === 'mcq_multi')) {
+    let expectedSize = 1;
+    try {
+      const parsed = JSON.parse(record.q.correct_answer || '[]');
+      if (Array.isArray(parsed) && parsed.length) expectedSize = parsed.length;
+    } catch {}
+    const sameRun = currentMultiGroup.length > 0 && currentAnswerKey === record.q.correct_answer && currentMultiGroup.length < currentMaxSize && Number(record.q.question_number) === Number(lastMultiNumber) + 1;
+    if (!sameRun) {
+      if (currentMultiGroup.length) multiGroups.push(currentMultiGroup);
+      currentMultiGroup = [];
+      currentAnswerKey = record.q.correct_answer;
+      currentMaxSize = expectedSize;
+    }
+    currentMultiGroup.push(record);
+    lastMultiNumber = Number(record.q.question_number);
+  }
+  if (currentMultiGroup.length) multiGroups.push(currentMultiGroup);
+
+  for (const group of multiGroups) {
+    let accepted = [];
+    try {
+      const parsed = JSON.parse(group[0].q.correct_answer || '[]');
+      accepted = Array.isArray(parsed) ? parsed.map(normalize) : [normalize(parsed)];
+    } catch {
+      accepted = [normalize(group[0].q.correct_answer)];
+    }
+    const used = new Set();
+    group.sort((a, b) => Number(a.q.question_number) - Number(b.q.question_number));
+    group.forEach((record, index) => {
+      const raw = record.studentAns;
+      const selected = Array.isArray(raw) ? raw[index] ?? raw[0] : raw;
+      const value = normalize(selected);
+      if (value && accepted.includes(value) && !used.has(value)) {
+        record.isCorrect = 1;
+        used.add(value);
+      }
+    });
+  }
+
+  let correctCount = 0;
+  for (const { q, studentAns, isCorrect } of records) {
     if (isCorrect) correctCount++;
-
     await pool.query(
       `INSERT INTO attempt_answers (attempt_id, question_id, student_answer, is_correct)
-       VALUES ($1, $2, $3, $4)`,
-      [
-        attemptId,
-        q.id,
-        typeof studentAns === 'object' ? JSON.stringify(studentAns) : (studentAns ?? ''),
-        isCorrect,
-      ]
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT(attempt_id, question_id) DO UPDATE SET
+         student_answer = excluded.student_answer, is_correct = excluded.is_correct`,
+      [attemptId, q.id, typeof studentAns === 'object' ? JSON.stringify(studentAns) : (studentAns ?? ''), isCorrect]
     );
   }
 
@@ -311,33 +382,26 @@ async function refreshOverallBand(attempt) {
     writingBand: attempt.writing_band,
     speakingBand: attempt.speaking_band,
   });
-  if (overallBand != null) {
-    await pool.query('UPDATE attempts SET overall_band = $1, band_score = $2 WHERE id = $3', [
-      overallBand,
-      overallBand,
-      attempt.id,
-    ]);
-  }
+  await pool.query('UPDATE attempts SET overall_band = $1, band_score = $2 WHERE id = $3', [
+    overallBand, overallBand, attempt.id,
+  ]);
   return overallBand;
 }
 
 async function getAttempt(id) {
-  const { rows } = await pool.query('SELECT * FROM attempts WHERE id = $1', [id]);
+  const { rows } = await pool.query(`SELECT a.*, t.test_number, t.title AS test_title FROM attempts a JOIN tests t ON a.test_id = t.id WHERE a.id = $1`, [id]);
   return rows[0];
 }
 
 // POST /api/attempts/:id/submit -> submit answers for one section (listening or reading)
 // body: { section: 'listening' | 'reading', answers: { "1": "value", "15-16": ["A","C"], ... } }
-router.post('/:id/submit', async (req, res) => {
+router.post('/:id/submit', requireAttemptAccess, async (req, res) => {
   const { id } = req.params;
   const { answers, section } = req.body;
   const sec = section === 'reading' ? 'reading' : 'listening';
 
   try {
-    const attempt = await getAttempt(id);
-    if (!attempt) {
-      return res.status(404).json({ error: 'Attempt not found.' });
-    }
+    const attempt = req.attempt;
     if (attempt.status === 'completed') {
       return res.status(400).json({ error: 'This attempt has already been completed.' });
     }
@@ -397,15 +461,12 @@ router.post('/:id/submit', async (req, res) => {
 // POST /api/attempts/:id/submit-writing -> save Task 1 / Task 2 texts, then grade with AI.
 // Note: the student never receives a certificate here - only their scores, so they know how
 // they did. The actual PDF is released later by an admin, once Speaking has been graded too.
-router.post('/:id/submit-writing', async (req, res) => {
+router.post('/:id/submit-writing', requireAttemptAccess, async (req, res) => {
   const { id } = req.params;
   const { task1_text, task2_text } = req.body;
 
   try {
-    const attempt = await getAttempt(id);
-    if (!attempt) {
-      return res.status(404).json({ error: 'Attempt not found.' });
-    }
+    const attempt = req.attempt;
 
     await pool.query(
       `UPDATE attempts
@@ -420,7 +481,7 @@ router.post('/:id/submit-writing', async (req, res) => {
     let writingGrading = null;
     let gradingError = null;
     try {
-      writingGrading = await gradeWriting(task1_text || '', task2_text || '');
+      writingGrading = await gradeWriting(task1_text || '', task2_text || '', attempt.test_number);
     } catch (err) {
       gradingError = err.message;
     }
@@ -475,7 +536,7 @@ router.post('/:id/grade-writing', requireAdminAuth, async (req, res) => {
       return res.status(404).json({ error: 'Attempt not found.' });
     }
 
-    const writingGrading = await gradeWriting(attempt.writing_task1_text || '', attempt.writing_task2_text || '');
+    const writingGrading = await gradeWriting(attempt.writing_task1_text || '', attempt.writing_task2_text || '', attempt.test_number);
 
     await pool.query(
       `UPDATE attempts
@@ -507,8 +568,8 @@ router.patch('/:id/speaking', requireAdminAuth, async (req, res) => {
   const { speaking_band } = req.body;
 
   const band = Number(speaking_band);
-  if (isNaN(band) || band < 0 || band > 9) {
-    return res.status(400).json({ error: 'Speaking band must be a number between 0 and 9.' });
+  if (isNaN(band) || band < 0 || band > 9 || Math.abs(band * 2 - Math.round(band * 2)) > 1e-9) {
+    return res.status(400).json({ error: 'Speaking band must be between 0 and 9 in 0.5 steps.' });
   }
 
   try {
@@ -568,13 +629,18 @@ router.patch('/:id/release-certificate', requireAdminAuth, async (req, res) => {
     if (attempt.status !== 'completed') {
       return res.status(400).json({ error: 'The mock test is not completed yet.' });
     }
-    if (attempt.speaking_band == null) {
-      return res.status(400).json({ error: 'Enter the Speaking band before releasing the certificate.' });
+    if ([attempt.listening_band, attempt.reading_band, attempt.writing_band, attempt.speaking_band].some((value) => value == null)) {
+      return res.status(400).json({ error: 'Listening, Reading, Writing and Speaking bands must all be available before release.' });
+    }
+    if (attempt.overall_band == null) {
+      return res.status(400).json({ error: 'Overall band is not ready yet.' });
     }
     if (!attempt.candidate_id || !attempt.sex) {
       return res.status(400).json({ error: 'Save the Candidate ID and Sex before releasing the certificate.' });
     }
     const certificateToken = await ensureCertificateToken(attempt);
+    // Generate once before release so a bad PUBLIC_APP_URL/PDF configuration cannot mark a broken certificate as ready.
+    await buildCertificate({ ...attempt, certificate_token: certificateToken });
     await pool.query('UPDATE attempts SET certificate_released = 1 WHERE id = $1', [id]);
     res.json({ success: true, certificate_token: certificateToken });
   } catch (err) {
@@ -643,6 +709,7 @@ router.get('/verify/:token/pdf', async (req, res) => {
 
 // GET /api/attempts/:id/result?code=123456 -> result and certificate readiness for the student.
 router.get('/:id/result', async (req, res) => {
+  if (resumeRateLimited(req)) return res.status(429).json({ error: 'Too many recovery checks. Please wait a few minutes.' });
   const code = String(req.query.code || '').replace(/\D/g, '').slice(0, 6);
   if (code.length !== 6) return res.status(400).json({ error: 'Enter the complete 6-digit recovery code.' });
 
@@ -675,7 +742,7 @@ router.get('/:id/result', async (req, res) => {
       candidate_id: attempt.candidate_id,
       sex: attempt.sex,
       certificate_released: Number(attempt.certificate_released) === 1,
-      certificate_ready: Number(attempt.certificate_released) === 1 && attempt.speaking_band != null && Boolean(attempt.candidate_id && attempt.sex),
+      certificate_ready: Number(attempt.certificate_released) === 1 && [attempt.listening_band, attempt.reading_band, attempt.writing_band, attempt.speaking_band, attempt.overall_band].every((value) => value != null) && Boolean(attempt.candidate_id && attempt.sex),
     });
   } catch (err) {
     console.error(err);
@@ -685,6 +752,7 @@ router.get('/:id/result', async (req, res) => {
 
 // GET /api/attempts/:id/certificate/student?code=123456 -> released PDF for that student only.
 router.get('/:id/certificate/student', async (req, res) => {
+  if (resumeRateLimited(req)) return res.status(429).json({ error: 'Too many certificate checks. Please wait a few minutes.' });
   const code = String(req.query.code || '').replace(/\D/g, '').slice(0, 6);
   if (code.length !== 6) return res.status(400).json({ error: 'Enter the complete 6-digit recovery code.' });
 
@@ -702,8 +770,8 @@ router.get('/:id/certificate/student', async (req, res) => {
     if (Number(attempt.certificate_released) !== 1) {
       return res.status(403).json({ error: 'The administrator has not released this certificate yet.' });
     }
-    if (!attempt.candidate_id || !attempt.sex || attempt.speaking_band == null) {
-      return res.status(409).json({ error: 'The certificate details are not complete yet.' });
+    if (!attempt.candidate_id || !attempt.sex || [attempt.listening_band, attempt.reading_band, attempt.writing_band, attempt.speaking_band, attempt.overall_band].some((value) => value == null)) {
+      return res.status(409).json({ error: 'The certificate details or band scores are not complete yet.' });
     }
 
     const pdfBuffer = await buildCertificate(attempt);
@@ -741,6 +809,9 @@ router.get('/:id/certificate', requireAdminAuth, async (req, res) => {
     }
     if (!attempt.candidate_id || !attempt.sex) {
       return res.status(400).json({ error: 'Save the Candidate ID and Sex before generating the certificate.' });
+    }
+    if ([attempt.listening_band, attempt.reading_band, attempt.writing_band, attempt.speaking_band, attempt.overall_band].some((value) => value == null)) {
+      return res.status(400).json({ error: 'All four skill bands and the Overall band are required before generating the certificate.' });
     }
 
     const pdfBuffer = await buildCertificate(attempt);

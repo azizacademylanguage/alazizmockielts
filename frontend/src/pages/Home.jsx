@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import api from '../api/client';
+import api, { storeAttemptSession } from '../api/client';
+import { enterExamFullscreen } from '../api/fullscreen';
 import { attemptRoute } from '../api/attemptProgress';
 import ResumeCodeModal from '../components/ResumeCodeModal';
-import { exitExamFullscreen, requestExamFullscreen } from '../components/ExamLockdown';
 import '../styles/home.css';
 
 export default function Home() {
@@ -42,18 +42,15 @@ export default function Home() {
   }
 
   async function handleResume(code) {
+    enterExamFullscreen();
     setResumeLoading(true);
-    sessionStorage.setItem('exam_lock_active', 'true');
-    await requestExamFullscreen();
     setResumeError('');
     try {
       const response = await api.post('/attempts/resume', { code });
-      sessionStorage.setItem(`attempt_resume_code_${response.data.attempt_id}`, response.data.resume_code);
+      storeAttemptSession(response.data.attempt_id, response.data.access_token, response.data.resume_code);
       navigate(attemptRoute(response.data));
     } catch (error) {
       setResumeError(error.response?.data?.error || 'Could not restore this mock test.');
-      sessionStorage.removeItem('exam_lock_active');
-      await exitExamFullscreen();
       setResumeLoading(false);
     }
   }
@@ -127,7 +124,7 @@ export default function Home() {
               </svg>
             </div>
             <div className="landing-feature-title">Real exam timing</div>
-            <div className="landing-feature-text">35 minutes for Listening; 60 minutes for Reading and Writing — no shortcuts.</div>
+            <div className="landing-feature-text">35 minutes for Listening; 60 minutes for Reading and Writing — exam-style timing.</div>
           </div>
           <div className="landing-feature">
             <div className="landing-feature-icon">

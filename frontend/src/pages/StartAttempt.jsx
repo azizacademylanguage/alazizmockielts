@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import api from '../api/client';
+import api, { storeAttemptSession } from '../api/client';
+import { enterExamFullscreen } from '../api/fullscreen';
 import BackHomeLink from '../components/BackHomeLink';
-import { exitExamFullscreen, requestExamFullscreen } from '../components/ExamLockdown';
+import RecoveryCodeNotice from '../components/RecoveryCodeNotice';
 import '../styles/home.css';
 
 const today = new Date();
@@ -18,6 +19,7 @@ export default function StartAttempt() {
   const [birthDate, setBirthDate] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [startedAttempt, setStartedAttempt] = useState(null);
 
   async function handleStart() {
     if (!firstName.trim()) {
@@ -34,9 +36,8 @@ export default function StartAttempt() {
     }
 
     setError('');
+    enterExamFullscreen();
     setLoading(true);
-    sessionStorage.setItem('exam_lock_active', 'true');
-    await requestExamFullscreen();
     try {
       const res = await api.post('/attempts/start', {
         first_name: firstName.trim(),
@@ -44,14 +45,17 @@ export default function StartAttempt() {
         birth_date: birthDate,
         test_id: Number(testId),
       });
-      sessionStorage.setItem(`attempt_resume_code_${res.data.attempt_id}`, res.data.resume_code);
-      navigate(`/test/${testId}/attempt/${res.data.attempt_id}`);
+      storeAttemptSession(res.data.attempt_id, res.data.access_token, res.data.resume_code);
+      setStartedAttempt(res.data);
+      setLoading(false);
     } catch (err) {
       setError(err.response?.data?.error || 'Something went wrong. Please check that the backend is running.');
-      sessionStorage.removeItem('exam_lock_active');
-      await exitExamFullscreen();
       setLoading(false);
     }
+  }
+
+  if (startedAttempt) {
+    return <RecoveryCodeNotice code={startedAttempt.resume_code} onContinue={async () => { await enterExamFullscreen(); navigate(`/test/${testId}/attempt/${startedAttempt.attempt_id}`); }} />;
   }
 
   return (

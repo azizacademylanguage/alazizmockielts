@@ -260,3 +260,42 @@
 @media(max-width:900px){
   .passage-panel{ border-right:0; }
 }
+
+.annotation-toolbar {
+  position: fixed;
+  z-index: 1200;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 7px;
+  border: 1px solid rgba(15, 23, 42, .14);
+  border-radius: 10px;
+  background: #111827;
+  box-shadow: 0 12px 34px rgba(15, 23, 42, .24);
+}
+.annotation-toolbar button {
+  border: 0;
+  border-radius: 7px;
+  padding: 7px 10px;
+  background: #fff;
+  color: #111827;
+  font-weight: 700;
+  font-size: 12px;
+  cursor: pointer;
+}
+.annotation-toolbar button:disabled { opacity: .45; cursor: not-allowed; }
+.annotation-toolbar textarea {
+  width: 190px;
+  min-height: 58px;
+  resize: vertical;
+  border: 0;
+  border-radius: 7px;
+  padding: 8px;
+  font: inherit;
+}
+.ielts-highlight { background: #fde68a; color: inherit; padding: 0 1px; }
+.ielts-note {
+  background: linear-gradient(to top, rgba(59,130,246,.16) 0 45%, transparent 45% 100%);
+  border-bottom: 2px solid #3b82f6;
+  cursor: help;
+}
